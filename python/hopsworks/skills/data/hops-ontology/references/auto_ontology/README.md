@@ -40,9 +40,10 @@ The form's answers are in `requirements`, each under its field id:
 | `requirements.documents_scan`, `requirements.documents_language` | for every item: true or false, whether the job reads PDF pages without text with the vision model; the documents' language, such as `sv`, absent when not answered |
 | `requirements.semantic_project`, `requirements.semantic_mode` | `{create: true}` for a new project named `<slug_>`, `{create: true, name}` for a new one of that name, or `{create: false, name, id}` for an existing semantic project of the project, which the system adopts; older answers give the name as text, empty for `<slug_>`; `FOLLOW` or `PINNED`, only for a new project, since an adopted one keeps its own |
 | `requirements.describe_tables` | true or false |
-| `requirements.llm_mode`, `requirements.llm_fast_mode`, `requirements.embedding_mode` | `gateway` (the form's default for the LLM roles), `external` or `local`, and for `embedding_mode` also `cpu` (the form's default), the model loaded on CPU by the app and the jobs, and `deployment`, a CPU deployment in the project; an answer without `llm_fast_mode` takes `llm_mode` for it |
-| `requirements.vision_model` | the model that reads scanned pages, on the LLM's endpoint: a model on the gateway, on `LLM_URL`, or a deployment of the project for a local LLM; empty for the LLM's own model |
-| `requirements.llm_gateway_model`, `requirements.llm_fast_gateway_model`, `requirements.embedding_gateway_model` | the model on the LLM gateway of each role set to `gateway`: `<provider>/<model>` as a cluster administrator registered it, such as `openai/gpt-5.4`, `openai/gpt-5.4-mini` and `openai/text-embedding-3-small` (the form's defaults), or the name of a vLLM deployment of the project |
+| `requirements.llm_mode`, `requirements.llm_fast_mode`, `requirements.embedding_mode` | `gateway` (the form's default for the LLM roles) or `local`, and for `embedding_mode` also `cpu` (the form's default), the model loaded on CPU by the app and the jobs, and `deployment`, a CPU deployment in the project; an answer without `llm_fast_mode` takes `llm_mode` for it |
+| `requirements.vision_model` | the model that reads scanned pages, on the LLM's endpoint: a model on the gateway, or a deployment of the project for a local LLM; empty for the LLM's own model |
+| `requirements.llm_gateway_model`, `requirements.llm_fast_gateway_model` | the model on the LLM gateway of each LLM role set to `gateway`, as the form picked it: `{source: DEFAULT}` for the project's default model (the form's default), or `{source: PROJECT \| SHARED \| EXTERNAL, id}` as `ModelServing.get_llm_models()` lists it, such as `{source: EXTERNAL, id: openai/gpt-5.4}`; an older answer is the model's name as text |
+| `requirements.embedding_gateway_model` | with `embedding_mode: gateway`, the embedding model on the LLM gateway as text: `<provider>/<model>`, such as `openai/text-embedding-3-small` (the form's default), or the name of a deployment of the project |
 | `requirements.embedding_deployment_model` | with `embedding_mode` `cpu` or `deployment`, `intfloat/multilingual-e5-base` (the form's default), `intfloat/multilingual-e5-small`, or `registry`, a sentence-transformers model already in the project's Model Registry; the rows of [The embedding model on CPU](#the-embedding-model-on-cpu) |
 | `requirements.embedding_registry_model`, `requirements.embedding_registry_version` | with `embedding_deployment_model: registry`, the model's name in the Model Registry and its version, absent for the newest |
 | `requirements.embedding_query_prefix`, `requirements.embedding_passage_prefix` | with `embedding_deployment_model: registry`, the text the model expects before a question and before a stored text, absent for none; the form drops a trailing space, so a prefix ending in `:` gets one back (e5's are `query: ` and `passage: `) |
@@ -59,7 +60,7 @@ An example system never asks: a gap goes under `unavailable` and is named at the
 
 Besides the phase blocks, record these keys exactly as shown, here for the slug `sales-ontology`: every name containing `sales-ontology` or `sales_ontology` follows the slug, the models and deployments keep their names, and every model version is the one the models phase imported or reused.
 The schedules are for `daily`; `weekly` is `0 0 2 ? * MON`, `0 30 2 ? * MON` and `0 0 3 ? * MON`, and `on_demand` records no `schedule`; the `documents` pipeline is there only with documents, and the `translate` pipeline only with a UI language other than `en`.
-The example has every model local: with neither `llm_mode` nor `llm_fast_mode` local leave out `model` and the `nemotronllm` deployment; with `embedding_mode` not local leave out the `nemotronembed` deployment and record `embedding_model` and any deployment of it as the README's models phase does, none for an embedding model on the gateway or external.
+The example has every model local: with neither `llm_mode` nor `llm_fast_mode` local leave out `model` and the `nemotronllm` deployment; with `embedding_mode` not local leave out the `nemotronembed` deployment and record `embedding_model` and any deployment of it as the README's models phase does, none for an embedding model on the gateway.
 `time_spine.created` is true only when the sources phase created the feature group.
 
 ```yaml
@@ -177,7 +178,7 @@ The app records the `documents` pipeline too when it creates the documents job f
    # Passages embedded a second: the documents job's EMBED_RATES, and its CPU_RATE_PER_CORE of 0.75 on the job's 2 cores
    # (auto_ontology/jobs/documents.py), whose run report gives the same estimate as embed_estimate; a deployment's rate is
    # that of one instance.
-   RATES = {"cpu": 0.75 * 2, "deployment": 1.5, "local": 1.5, "gateway": 100.0, "external": 100.0}
+   RATES = {"cpu": 0.75 * 2, "deployment": 1.5, "local": 1.5, "gateway": 100.0}
 
 
    def passages(found: Path) -> int:
@@ -258,8 +259,11 @@ The app records the `documents` pipeline too when it creates the documents job f
 7. **Resources, for a Data scientist.** When you are a Data scientist, `Resources` must be editable by members (`project.get_dataset_api().get("Resources")` answers its `permission`, `EDITABLE`): the semantic project's root is under it, and a confirmed drafted metric is saved there as the member who runs the app.
    For an adopted project, the same holds for the dataset its root is in.
    Ask a Data owner to make it editable otherwise, and set `reqs` `unmet` until then.
-8. **Models on the LLM gateway.** The LLM gateway is the project's OpenAI-compatible endpoint, where a cluster administrator registers external providers with their keys and grants their models to projects, so no key is in the project.
-   The app and the jobs reach it with their own Hopsworks credentials and refuse to start when it does not serve a model set to `gateway`; check it here first:
+8. **Models on the LLM gateway.** The LLM gateway is the project's OpenAI-compatible endpoint, where a cluster administrator registers external providers with their keys and grants their models to projects, and a Data owner may register providers of the project's own, so no key is in the project and none is read from a member's account.
+   The app and the jobs reach it with their own Hopsworks credentials and refuse to start when it does not serve a model set to `gateway`.
+   A picked LLM is named on the gateway as `default` for `{source: DEFAULT}`, the project's default model, and by its `id` for `PROJECT` and `EXTERNAL`; an older answer's text is the name.
+   A `SHARED` pick sets `reqs` `unmet`: the app and the jobs call the project's own gateway, which does not serve another project's deployment, so ask for a model of this project.
+   Check the names here first:
 
    ```python
    import hopsworks
@@ -269,46 +273,37 @@ The app records the `documents` pipeline too when it creates the documents job f
    state = serving._serving_api._get_llm_gateway()  # get_llm_gateway() leaves out externalModels
    granted = sorted(m["name"] for m in state.get("externalModels") or [])
    print("available:", state["available"], "enabled:", state["enabled"], "blocked by:", state.get("reservedDeployment"))
-   print("granted:", granted)
+   print("granted:", granted, "default routable:", state.get("defaultRoutable"))
    # Only the roles set to gateway; llm.vision_model only when requirements.documents_scan is true, or an older item scans, and requirements.vision_model is set.
    for role, model in {"llm": "<model>", "llm_fast": "<model>", "embedding": "<model>", "llm.vision_model": "<model>"}.items():
-       served = model in granted or ("/" not in model and serving.get_deployment(model) is not None)
+       if model == "default":
+           served = bool(state.get("defaultRoutable"))
+       else:
+           served = model in granted or ("/" not in model and serving.get_deployment(model) is not None)
        print(role, model, "ok" if served else "NOT SERVED")
    ```
 
    - `available: False`: the cluster does not publish the LLM gateway; the user asks a cluster administrator to turn it on.
    - `enabled: False`: the LLM gateway is switched off for the project; a Data owner switches it on in the project's settings, under **LLM gateway**, or with `project.get_model_serving().set_llm_gateway(True)`.
    - `blocked by` a deployment name: that deployment has the gateway's name and stops it for the project; it is renamed or deleted.
-   - `NOT SERVED`: the user asks a cluster administrator to register the provider under **Cluster settings > LLM Providers** (`/settings/llm-providers`) and grant the model to the project; the name must be exactly one of `granted`: a provider registered as `openai-eu` makes `openai-eu/gpt-5.4`, and the build writes that name.
+   - `default` `NOT SERVED`: the project has no default model the gateway can reach; a Data owner sets one in the project's settings, under **LLM gateway**, or the user picks a model.
+   - another `NOT SERVED`: the user asks a cluster administrator to register the provider under **Cluster settings > LLM Providers** (`/settings/llm-providers`) and grant the model to the project, or a Data owner registers a provider for the project in the project's settings, under **LLM gateway**; the name must be exactly one of `granted`: a provider registered as `openai-eu` makes `openai-eu/gpt-5.4`, and the build writes that name.
 
-   Any of these sets `reqs` `unmet`, naming what to ask for; the `external` and `local` modes are the alternatives.
+   Any of these sets `reqs` `unmet`, naming what to ask for; the `local` mode is the alternative.
    The gateway routes a request by its model name alone, so a granted embedding model such as `openai/text-embedding-3-small` answers `/embeddings`.
    An administrator registers it with the chat capability, since every registered model declares chat, messages or responses: the check takes a model by its name and never by its capabilities.
-9. **External models.** Each model set to `external` needs its account variables; check them by name only, never by value:
-   `python -c "import hopsworks; hopsworks.login(); print(sorted(v.name for v in hopsworks.get_env_vars_api().get_env_vars(include_value=False)))"`.
-
-   | Answer | Account variables it needs |
-   | --- | --- |
-   | `llm_mode: external` | `LLM_URL`, `LLM_MODEL`, `LLM_API_KEY` |
-   | `llm_fast_mode: external` | with `llm_mode: external`: `LLM_FAST_URL` or `LLM_URL`; `LLM_FAST_MODEL` or `LLM_MODEL`; `LLM_FAST_API_KEY` when `LLM_FAST_URL` is set, else `LLM_API_KEY`; with `llm_mode` `gateway` or `local`: `LLM_FAST_URL`, `LLM_FAST_MODEL` and `LLM_FAST_API_KEY` |
-   | `embedding_mode: external` | `EMBEDDING_URL`, `EMBEDDING_MODEL`, and `EMBEDDING_API_KEY` when the endpoint needs a key |
-
-   The runtime builds no LLM client without a key, so an LLM endpoint that takes none still needs its key variable, set to any value.
-   `LLM_API_KEY` is sent only to `LLM_URL`: `LLM_FAST_URL` is for a fast model on another endpoint, and needs `LLM_FAST_API_KEY` with it.
-   With OpenAI's models: `LLM_URL` and `EMBEDDING_URL` are `https://api.openai.com/v1`, `LLM_MODEL` is `gpt-5.4`, `LLM_FAST_MODEL` is `gpt-5.4-mini`, `EMBEDDING_MODEL` is `text-embedding-3-small`, and `LLM_API_KEY` and `EMBEDDING_API_KEY` are the OpenAI key.
-   Without `LLM_FAST_MODEL` the fast role runs on `LLM_MODEL`.
-   The runtime asks a gateway or external embedding model for `requirements.embedding_dim` dimensions through the `dimensions` field of the embeddings request, so the model must take that field (OpenAI's text-embedding-3 models do) or return that size anyway.
+9. **The embedding dimension.**
+   The runtime asks an embedding model on the gateway for `requirements.embedding_dim` dimensions through the `dimensions` field of the embeddings request, so the model must take that field (OpenAI's text-embedding-3 models do) or return that size anyway.
    With `embedding_mode: local` the dimension is 2048 whatever the answer, since the local deployment returns 2048 dimensions and the runtime does not truncate them: when the answer was `"1024"`, say so in the phase's report.
    With `embedding_mode` `cpu` or `deployment` it is the size the model answers, whatever the answer: 768 for `intfloat/multilingual-e5-base` and 384 for `intfloat/multilingual-e5-small`, and the models phase measures it for any model; say so in the phase's report too.
-   A missing variable sets `reqs` `unmet`, naming the variables.
-   So does `embedding_deployment_model: registry` without an `embedding_registry_model`, naming the field.
+   `embedding_deployment_model: registry` without an `embedding_registry_model` sets `reqs` `unmet`, naming the field.
 10. **ontology.yaml.** Write `ontology.yaml` in this directory from `$REF/ontology.yaml.template`, the only file written from the answers:
     - `name` and `app` are the slug;
     - `embedding.mode` and `llm.mode` are `requirements.embedding_mode` and `requirements.llm_mode`;
     - in cpu mode, the default, `embedding.model` is the registry name of `requirements.embedding_deployment_model`'s row in [The embedding model on CPU](#the-embedding-model-on-cpu), `multilingual_e5_base` or `multilingual_e5_small`, and for `registry` `requirements.embedding_registry_model`; `embedding.query_prefix` and `embedding.passage_prefix` are the row's, e5's, and for `registry` `requirements.embedding_query_prefix` and `requirements.embedding_passage_prefix`, null when absent; `embedding.model_version` is the version the models phase writes; the app and the jobs load the model themselves and read no account variable;
-    - in the other modes leave out `embedding.model_version`, `embedding.query_prefix` and `embedding.passage_prefix`; in gateway mode `embedding.model` and `llm.model` are `requirements.embedding_gateway_model` and `requirements.llm_gateway_model`, and the runtime reads no account variable; in external mode they are null, and the runtime reads `EMBEDDING_MODEL` and `LLM_MODEL`; in local mode `llm.model` is null and `embedding.model` is `nvidia/Nemotron-3.5-Embed-1B-BF16` with `embedding.deployment` `nemotronembed`;
+    - in the other modes leave out `embedding.model_version`, `embedding.query_prefix` and `embedding.passage_prefix`; in gateway mode `embedding.model` is `requirements.embedding_gateway_model` and `llm.model` the name of `requirements.llm_gateway_model` (step 8), and the runtime reads no account variable; in local mode `llm.model` is null and `embedding.model` is `nvidia/Nemotron-3.5-Embed-1B-BF16` with `embedding.deployment` `nemotronembed`;
     - in deployment mode `embedding.model` is `requirements.embedding_deployment_model` and `embedding.deployment` its deployment in [The embedding model on CPU](#the-embedding-model-on-cpu), `e5baseembed` or `e5smallembed`, and for `registry` `embedding.model` is `requirements.embedding_registry_model` and `embedding.deployment` the deployment named after it there; the runtime calls that deployment and reads no account variable;
-    - `llm_fast` stays commented out when `requirements.llm_fast_mode` is `requirements.llm_mode` and, in gateway mode, `requirements.llm_fast_gateway_model` is `requirements.llm_gateway_model`: the cheap role then takes `llm`'s mode and model, and in external mode still reads each `LLM_FAST_*` variable before its `LLM_*` one; otherwise uncomment it, with `mode` the answer, `deployment: nemotronllm`, and `model` the fast model on the gateway in gateway mode, else null;
+    - `llm_fast` stays commented out when `requirements.llm_fast_mode` is `requirements.llm_mode` and, in gateway mode, `requirements.llm_fast_gateway_model` names the same model as `requirements.llm_gateway_model`: the cheap role then takes `llm`'s mode and model; otherwise uncomment it, with `mode` the answer, `deployment: nemotronllm`, and `model` the name of the fast model on the gateway (step 8) in gateway mode, else null;
     - `embedding.dimension` is `requirements.embedding_dim` as a number, 2048 in local mode, and in cpu and deployment mode 768 for e5-base, 384 for e5-small and the answer for a registry model until the models phase writes the size the model answers; `embedding.request` stays `v1-prefix`;
     - `sources` has one `data_source` entry per data source: `tables: all` when its `tables` answer is empty, with `exclude` split on commas, else `tables` split on commas and no `exclude`; `database` only when answered;
     - then, when any feature group is picked, one `feature_groups` entry listing them as `{name, version}`, or with `all_feature_groups` the entry `{feature_groups: all, exclude: [...]}`; no entry otherwise;
@@ -326,6 +321,7 @@ The app records the `documents` pipeline too when it creates the documents job f
       - never `removed`, which only the app's **Remove** writes, or `added_by`, which only the app writes ([documents](#documents)); when you write `ontology.yaml` again for a system that has one, keep each entry's `exclude`, `removed` and `added_by` as they are;
     - `pii_detection` and `describe_tables` are their answers;
     - `ui: {language: <code>}` is `requirements.ui_language` when it is `fr`, `es`, `de` or `it`, with `jobs.translate: <slug>-translate`; leave both out for `en` or no answer, since the app shows English without them;
+    - `jobs.documents` is `<slug>-documents` when `documents` has an entry, and left out without one: the app finds the documents job by this name, to show and start its runs ([documents](#documents));
     - `entity_resolution_pii` is false: entity resolution leaves columns tagged as personal data alone unless an administrator sets it true later.
     Before a build with `describe_tables` (the form's default), tell the user once that the build samples up to 50 rows of each table it mounts, before personal data is detected, for the project's default LLM, which Platform Intelligence calls, to write the feature descriptions.
     `tables: all` over the project's own online database leaves out the tables of apps, of agents and of the platform, reads each feature group through its offline table instead of its online one, and, unless a `feature_groups` entry is written, stands for every feature group of the project too.
@@ -438,7 +434,7 @@ A system that moved from `python-feature-pipeline` itself must move before its a
 With `embedding_mode: cpu`, the default, the phase takes the embedding model from the project's Model Registry and deploys nothing: the app and the jobs load it themselves ([The embedding model on CPU](#the-embedding-model-on-cpu)).
 With `embedding_mode: deployment` it deploys that model as a Python deployment ([The CPU embedding deployment](#the-cpu-embedding-deployment)).
 Each model set to `local` it deploys with vLLM, below.
-With no model set to `local` and the embedding model on the gateway or external, there is nothing to do: set the phase `skipped`.
+With no model set to `local` and the embedding model on the gateway, there is nothing to do: set the phase `skipped`.
 The models and the deployments are shared by every ontology system of the project: reuse what another system already made.
 Each model comes from the project's Model Registry first, and is imported from Hugging Face only when the registry has no version of it and the cluster can download it: [A model the cluster cannot download](#a-model-the-cluster-cannot-download).
 One `nemotronllm` deployment serves every LLM role set to `local`.
@@ -554,7 +550,6 @@ A registry model's files are a sentence-transformers model directory, with its `
 | `cpu`, the default | Most systems, and an air-gapped cluster: no deployment and no endpoint outside the project. The app loads one copy of the model as it starts and its chat workers embed through it; each job loads its own copy as it starts and frees it when its step ends. |
 | `deployment` | A large catalog, since the deployment adds instances, up to four, during a first build, where a job embeds on its own 2 cores; or several systems in one project, which then share one copy of the model instead of one in each app. |
 | `gateway` | An embedding model a cluster administrator registered on the LLM gateway, such as OpenAI's, or one hosted in Hopsworks in an air-gapped install: no CPU or memory for it in the project. |
-| `external` | An OpenAI-compatible embeddings endpoint of your own outside Hopsworks. |
 | `local` | A GPU node with time-slicing, which also serves the LLM. |
 
 On 2 cores e5-base embeds about 5 texts per second and e5-small about 25: a first build of 36,000 objects takes 1.9 to 2.6 hours with e5-base on one job or one instance, less as a deployment adds instances, and 24 to 44 minutes with e5-small; one question takes about 35 ms with e5-base.
@@ -1100,7 +1095,7 @@ hops job history $SLUG-compile          # the run the ingest or the documents jo
 When semantic compilation is on, the ingest run started a compile run as it ended, and with documents the documents run started another when its report's `compile` says `started` or `already active`: while that run is queued or running, wait for it instead of starting another; otherwise run `hops job run $SLUG-compile --wait`.
 With documents, the run compiles the documents' descriptions of tables and columns into `models/generated.yml` and replaces the descriptions it generated on the feature groups with them.
 A job started while another of the system's jobs runs waits up to 15 minutes for it to end before it fails.
-It sends many LLM calls, to both roles as [Which LLM role each step uses](#which-llm-role-each-step-uses) lists: on one GPU, expect tens of minutes for a few dozen tables; with an external model such as OpenAI's, a few minutes for the example's six tables.
+It sends many LLM calls, to both roles as [Which LLM role each step uses](#which-llm-role-each-step-uses) lists: on one GPU, expect tens of minutes for a few dozen tables; with a provider's model on the LLM gateway, such as OpenAI's, a few minutes for the example's six tables.
 
 Compile profiles each feature group through Trino, finds keys and joins, writes the terms, their column attributes and the semantic foreign keys into the graph, and then generates the semantic project:
 

@@ -167,8 +167,14 @@ def _predict(llm=None):
     predict.encoder = SimpleNamespace(
         encode=lambda text, normalize_embeddings: [0.3, 0.4]
     )
+    predict.serving = SimpleNamespace(get_workload_llm_client=_no_default_model)
     predict.llm = llm
+    predict.llm_problem = None if llm else "the project has no default model."
     return predict
+
+
+def _no_default_model():
+    raise RuntimeError("the project has no default model.")
 
 
 def _run(predict, **request):
@@ -211,10 +217,55 @@ def test_the_agent_reads_events_then_the_nearest_chunks_then_answers():
     assert [t["step"] for t in state["trace"]] == ["events", "retrieve", "answer"]
 
 
-def test_without_an_llm_the_agent_says_so_and_still_returns_the_context():
+def test_without_an_llm_the_agent_says_why_and_still_returns_the_context():
     state = _run(_predict(), user_id=7, query="Where is my refund?", k=25)
-    assert "LLM_URL and LLM_API_KEY" in state["answer"]
+    assert state["answer"].startswith("No LLM: the project has no default model.")
+    assert "LLM Gateway" in state["answer"] and "LLM_" not in state["answer"]
     assert len(state["sources"]) == 2 and len(state["events"]) == 2
+
+
+def test_an_llm_usable_after_startup_answers_the_next_question():
+    predict = _predict()
+    _run(predict, user_id=7, query="Where is my refund?", k=25)
+
+    class Llm:
+        def invoke(self, messages):
+            return SimpleNamespace(content="Your refund takes 5 days.")
+
+    predict._llm = lambda: (Llm(), None)
+    state = _run(predict, user_id=7, query="Where is my refund?", k=25)
+    assert state["answer"] == "Your refund takes 5 days."
+
+
+def test_the_llm_is_the_workload_model_through_the_sdk_client(monkeypatch):
+    made = {}
+
+    class ChatOpenAI:
+        def __init__(self, **kwargs):
+            made.update(kwargs)
+
+    monkeypatch.setitem(
+        sys.modules, "langchain_openai", SimpleNamespace(ChatOpenAI=ChatOpenAI)
+    )
+    client = SimpleNamespace(
+        chat=SimpleNamespace(completions="completions"),
+        base_url="http://ingress/v1/proja/llmgateway/",
+        api_key="serving-key",
+    )
+    predict = _predict()
+    predict.serving = SimpleNamespace(
+        get_workload_llm_client=lambda: (client, "default")
+    )
+    llm, problem = predict._llm()
+    assert isinstance(llm, ChatOpenAI) and problem is None
+    assert made == {
+        "model": "default",
+        "client": "completions",
+        "root_client": client,
+        "base_url": "http://ingress/v1/proja/llmgateway/",
+        "api_key": "serving-key",
+        "default_headers": {"Authorization": "ApiKey serving-key"},
+    }
 
 
 @pytest.mark.parametrize(
@@ -225,6 +276,8 @@ def test_without_an_llm_the_agent_says_so_and_still_returns_the_context():
         ("o4-mini", None),
         ("openai/gpt-5.1", None),
         ("gpt-6-luna", None),
+        # the project default model may be one of them
+        ("default", None),
         # a deployment whose name only starts like one keeps temperature 0
         ("o11y", 0),
         ("gpt-oss-20b", 0),

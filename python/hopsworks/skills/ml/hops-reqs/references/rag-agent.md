@@ -35,14 +35,10 @@ with the options "Uploaded", "Use the sample documents" (copy
 after an upload). Count the files with `hops files list`; `data.docs.files` records
 the count and `data.docs.status: present` when there is at least one.
 
-The LLM is not asked here. The `ml-agent` factory's form asked for its URL and API key and saved
-them as the user's account environment variables `LLM_URL`, `LLM_API_KEY` and
-`LLM_MODEL`, which Hopsworks sets in every job, app and deployment the user
-starts; `inference.agent.llm` records their names, never their values. When
-they are missing (`python -c "import hopsworks; hopsworks.login(); print([v.name
-for v in hopsworks.get_env_vars_api().get_env_vars(include_value=False)])"`), the agent still
-deploys and answers with the retrieved passages only, and the report says how to
-add them (Account settings, Environment variables).
+The LLM is not asked here.
+The `ml-agent` factory's form picked a model of the project's LLM gateway, recorded as `inference.agent.llm`: `{source: DEFAULT}` for the project default model, or `{source: PROJECT | SHARED | EXTERNAL, id: <id>}` as `ModelServing.get_llm_models()` lists it.
+The agent deployment is created with that pick, and Hopsworks gives it the gateway's address and the model in `HOPSWORKS_LLM_OPENAI_BASE_URL` and `HOPSWORKS_LLM_MODEL`; the agent calls the gateway with its own serving key, so no provider key is asked for, saved or recorded.
+A system recorded before the pick has `inference.agent.llm: {endpoint_env, api_key_env, model_env}` and its own `agent.py` reading the account variables: leave both as they are.
 
 ## data: the user's events
 
@@ -107,17 +103,20 @@ question.
 (the user's 20 most recent events, online), `retrieve` (the query embedded and
 the `k` nearest chunks from the vector index, `k` 25 by default and per request),
 and `answer` (both in the LLM's context window, with the passages cited as
-`[doc_name p.page ¶offset]`). The file is the server: it serves `POST /predict`
+`[doc_name p.page ¶offset]`), with the LLM from `ModelServing.get_workload_llm_client()`.
+Without a usable model it answers with the retrieved context and the reason, and tries the gateway again on the next question. The file is the server: it serves `POST /predict`
 and KServe's `POST /v1/models/<name>:predict` on port 8080, and builds the graph
 before listening, so the deployment is ready only when it can answer. torch and
 the embedder need 3 GB; the 1 GB default is OOM-killed. Deploy it as an agent:
 
 ```bash
-hops agent create src/<slug_pkg>/agent.py --name <inference.agent.deployment> --environment <slug>-agent-env --memory 3072
+hops agent create src/<slug_pkg>/agent.py --name <inference.agent.deployment> --environment <slug>-agent-env --memory 3072 --llm <source>:<id>
 hops agent start <inference.agent.deployment>
 hops agent query <inference.agent.deployment> --data '{"instances": [{"user_id": 17, "query": "Where is my refund?"}]}'
 ```
 
+`--llm` is `inference.agent.llm`: `default` for `{source: DEFAULT}`, else `<source>:<id>`, such as `EXTERNAL:openai/gpt-5.4`; leave it out for a record of account variables.
+A pick of a stopped vLLM deployment (`hops deployment list`) is started before the benchmark.
 The request is `{user_id, query, k}`, wrapped in `instances` as KServe's predict route takes it; the reply is `{answer, sources: [{doc_name,
 url, path, page, offset, score, text}], events, trace}`, where `trace` holds
 every step's inputs and outputs. `measured` gets one line per benchmark run: the
@@ -128,7 +127,8 @@ configured.
 ## app: the chat
 
 Copy `rag_agent/app/` to `<slug>/app/` and deploy it as **hops-app** says, in
-`python-agent-pipeline`: a user id picker (the users with events), the question
-and Send, which posts `{user_id, query}` to `/api/ask`; the app calls the agent
-deployment and shows the answer, the cited passages with a link to each
-document, and the events the agent read.
+`python-agent-pipeline`. It is a chat: a message thread with suggested prompts, and a composer bar holding the
+customer picker (the users with events), the question and Send (Enter sends, Shift+Enter adds a line), which posts
+`{user_id, query}` to `/api/ask`. The app calls the agent deployment and adds the answer to the thread, rendered
+from Markdown with chips for the documents it cited; selecting an answer shows its passages, each with a link to
+its document, and the events the agent read in the side panel. The app calls no LLM itself.

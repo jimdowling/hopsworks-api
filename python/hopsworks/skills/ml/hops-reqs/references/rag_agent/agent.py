@@ -16,12 +16,13 @@ Three steps, always in this order: `events` reads the user's recent events from
 the online `user_events` feature group, `retrieve` embeds the query with the
 registered sentence-transformers model and takes the k nearest chunks from the
 embedding feature group's vector index, and `answer` puts both into the context
-window of the LLM at LLM_URL (an OpenAI-compatible endpoint; model LLM_MODEL),
-with LLM_API_KEY. For a vLLM deployment in the same project, LLM_URL is
-project.get_model_serving().get_openai_url(), LLM_MODEL is the deployment name
-and LLM_API_KEY is a Hopsworks API key. The three come from the user's account environment variables,
-which Hopsworks sets in the deployment. Without them the answer says so and the
-retrieved context is still returned.
+window of the LLM picked for the deployment on the project's LLM gateway (its
+`llm`, or the project default model without one). Hopsworks gives the deployment
+the gateway's address and the model in HOPSWORKS_LLM_OPENAI_BASE_URL and
+HOPSWORKS_LLM_MODEL, and the agent calls it with the deployment's own serving
+key, through ModelServing.get_workload_llm_client(); no provider key reaches the
+agent. Without a usable model the answer says why and the retrieved context is
+still returned, and the next question tries the gateway again.
 
 Every step's inputs and outputs are logged and returned as `trace`, and sent
 as OpenTelemetry spans to the deployment's trace collector, which fills its
@@ -150,9 +151,10 @@ def _temperature(model: str) -> dict[str, float]:
 
     The o-series, GPT-5 and GPT-6 set their own sampling, so they are sent none. Only
     their whole ids match (o3, o4-mini, gpt-5.1), so a deployment named o11y keeps 0.
+    `default`, the project default model, may be one of them, so it is sent none too.
     """
     name = model.strip().lower().rsplit("/", 1)[-1]
-    if re.match(r"(o[134]|gpt-[56])([.-]|$)", name):
+    if name == "default" or re.match(r"(o[134]|gpt-[56])([.-]|$)", name):
         return {}
     return {"temperature": 0}
 
@@ -172,17 +174,33 @@ class Agent:
         registry = project.get_model_registry()
         model = max(registry.get_models(EMBEDDER), key=lambda m: m.version)
         self.encoder = SentenceTransformer(model.download())
-        self.llm = self._llm()
+        self.serving = project.get_model_serving()
+        self.llm, self.llm_problem = self._llm()
         self.graph = self._graph()
 
     def _llm(self):
-        url, key = os.environ.get("LLM_URL"), os.environ.get("LLM_API_KEY")
-        if not (url and key):
-            return None
+        """The chat model on the project's LLM gateway, or None and why there is none.
+
+        Never raises: the agent starts without an LLM and answers with the context.
+        """
+        try:
+            client, model = self.serving.get_workload_llm_client()
+        except Exception as exc:  # the gateway off, no default model, a failed lookup
+            return None, str(exc)
         from langchain_openai import ChatOpenAI
 
-        model = os.environ.get("LLM_MODEL", "gpt-6-luna")
-        return ChatOpenAI(base_url=url, api_key=key, model=model, **_temperature(model))
+        # The SDK's client carries the ApiKey header and transport the gateway needs;
+        # the address and key are repeated for the async client LangChain builds.
+        llm = ChatOpenAI(
+            model=model,
+            client=client.chat.completions,
+            root_client=client,
+            base_url=str(client.base_url),
+            api_key=client.api_key,
+            default_headers={"Authorization": f"ApiKey {client.api_key}"},
+            **_temperature(model),
+        )
+        return llm, None
 
     def _graph(self):
         from langgraph.graph import END, START, StateGraph
@@ -253,10 +271,15 @@ class Agent:
         """The LLM's answer over the context, or why there is none."""
         prompt = context_prompt(state)
         if self.llm is None:
+            # A default model set, or a model started, after the agent started is
+            # used from the next question on, without a restart.
+            self.llm, self.llm_problem = self._llm()
+        if self.llm is None:
             answer = (
-                "No LLM is configured: set LLM_URL and LLM_API_KEY in your account "
-                "settings (Environment variables) and restart the agent. The documents "
-                "and events found for this question are listed below."
+                f"No LLM: {self.llm_problem} Pick a model for the agent deployment, or "
+                "have a Data Owner set the project's default model (project settings, "
+                "LLM Gateway). The documents and events found for this question are "
+                "listed below."
             )
         else:
             reply = self.llm.invoke([("system", SYSTEM_PROMPT), ("user", prompt)])

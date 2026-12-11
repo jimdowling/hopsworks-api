@@ -1,11 +1,13 @@
 # ruff: noqa: INP001
 """Help desk.
 
-A support chat over the help desk agent. A person picks a user id from the ones
-that have events, writes a question and presses Send; the app sends the user id
-and the question to the agent deployment and shows its answer, the document
-passages it cited (name, page, paragraph, a link to the document) and the
-user's recent events it read.
+A support chat over the help desk agent. A person picks a customer (a user id
+from the ones that have events) in the composer bar, writes a question and
+presses Enter; the app sends the user id and the question to the agent
+deployment and adds its answer to the thread, rendered from Markdown with chips
+for the documents it cited. Selecting an answer shows its passages (name, page,
+paragraph, a link to the document) and the customer's recent events it read in
+the side panel.
 
 A custom Hopsworks app: one process serving a JSON API under /api and a static
 JavaScript UI, bound to 0.0.0.0:$APP_PORT, with /health for the readiness probe.
