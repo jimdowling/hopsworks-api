@@ -2680,3 +2680,28 @@ def test_the_example_answers_follow_from_the_data(wwi):
 
 
 # endregion
+
+
+# region What a build on a cluster found
+
+
+def test_the_readme_stops_at_the_app_when_proxy_tokens_are_off():
+    readme = (REF / "README.md").read_text(encoding="utf-8")
+    app = readme[readme.index("\n## app\n") : readme.index("\n## sources\n")]
+    # Every `hops ontology` command needs a proxy token, so compile's checks and verify cannot run.
+    assert "`hopsable_proxy_enabled`" in app
+    assert "set `app` `unmet`" in app
+    assert "kubectl port-forward" in app
+
+
+def test_the_readme_accepts_a_later_build_of_the_same_files():
+    readme = (REF / "README.md").read_text(encoding="utf-8")
+    compile_phase = readme[
+        readme.index("\n## compile\n") : readme.index("\n## verify\n")
+    ]
+    # A feature group created after compile makes the semantic layer build the same files again.
+    assert "names that build or an earlier one of the same files" in compile_phase
+    assert "no compile is run for it" in compile_phase
+
+
+# endregion
