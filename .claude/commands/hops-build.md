@@ -9,7 +9,7 @@ Already known, no need to look again before the first question:
 - ML systems here (`system.yaml` alone: this directory is the system): !`ls -d system.yaml */system.yaml 2>/dev/null | head -5 || true`
 - Repository: !`git remote get-url origin 2>/dev/null || echo "not a git repository with an origin"`
 - GitHub CLI: !`gh auth status 2>&1 | grep -m1 -E "Logged in|not logged" || echo "gh is not installed"`
-- GitHub token from Hopsworks Account Settings: !`hops factory github-token >/dev/null 2>&1 && echo "present for ${GH_HOST:-github.com} in ~/.git-credentials" || echo "none"`
+- GitHub token from Hopsworks Account Settings: !`held=$(hops factory github-token 2>&1 >/dev/null) && echo "present for ${GH_HOST:-github.com}; git pushes with it" || echo "${held:-none}"`
 - GitHub SSH key: !`timeout 10 ssh -o BatchMode=yes -T "git@${GH_HOST:-github.com}" 2>&1 | grep -oE "Hi [A-Za-z0-9-]+" || echo "none GitHub accepts"`
 - UTC now: !`date -u +%FT%H:%MZ`
 - Feature groups: !`hops fg list 2>&1 | head -40`
@@ -192,7 +192,8 @@ of the `gh` login, a GitHub token from Hopsworks Account Settings (as `GH_TOKEN`
 key GitHub accepts. With only the SSH key there is no GitHub API: the user picks between adding
 a login or token and pushing to an existing repository they name (push-only: no pull request, a
 compare link instead); stop and say how to fix it only when none works. For `new`, create the
-repository with `gh repo create` (owner from `gh api user`, name `hops-<slug>`, or
+repository with `gh repo create` (owner from `gh api user`, which must be the account in
+`system.repo.account` when one is recorded: **The account the Factory showed** in that file; name `hops-<slug>`, or
 `hops-<slug>-<project>` when the owner already has a repository of that name, private) and record
 its URL; cut `hops/<slug>` from the default branch, or `hops/<slug>-<project>` when `hops/<slug>`
 holds another project's build, and record `system.repo`. An example in a repository of its own
@@ -249,6 +250,25 @@ writing any. A path is read where it is (the examples' reference code is under
 `/opt/hopsworks-api/python/hopsworks/skills/ml/hops-reqs/references/` in the terminal); a URL is
 cloned or downloaded into a scratch directory outside the system's repository. Take what fits the
 requirements, adapt the names, and record in `decisions` what came from it and what was changed.
+
+Every agent a build writes, whatever the system, is an `AgentApp` on the Hopsworks agent SDK
+(**hops-agent-deployment**) with every tier of the SDK's memory: working memory (the conversation
+in the messages), short-term memory (the rolling summary in the system prompt, with a summarizer
+named in the deployment's memory policy, the agent's own LLM unless the requirements name
+another), and long-term memory, semantic and episodic (`memory_tools(<framework>)` in the model's
+tool list, long-term memory and search on in the policy). Deploy it with
+`deploy_agent(..., memory=DeploymentMemoryConfig(summarize=..., long_term=True, search=True))`,
+since `hops agent create` cannot name a summarizer; `rag_agent/deploy_agent.py` is the script to
+copy. A summarizer at an endpoint of its own is given that endpoint's key and no other
+(`bind_summarizer_key` in `rag_agent/agent.py`), and search names an embedding model registered in the project
+(`search={"model": ...}`), since a pod downloads none. The handler returns the agent's final answer
+in its `AgentResponse`, not only the streamed text, which includes what a model says before it
+calls a tool. Check the tiers on the running agent's manifest (`capabilities.custom.hopsworks.memory`) and
+record them in `inference.agent.memory`. A tier is left out only when the requirements say so, and
+that is recorded in `decisions`. Long-term memory keeps what users say, so the interview confirms
+what personal data the agent may keep and for how long, and records it in `decisions`; the agent's
+system prompt says what must never be stored, and the model is not given the `forget` tool when
+text it reads (documents, events, web pages) could drive it.
 
 For a new connector the interview recorded as `connected`, the data phase mounts or ingests it. A
 RAG agent system (`system_type: agent`, `task: rag`, the help desk example) is built by

@@ -854,6 +854,33 @@ class TestRuns:
         evals.jobs.update_eval_job("nightly", judge_base_url="", judge_api_key_env="")
         assert session.sent[1][3] == {"judgeBaseUrl": "", "judgeApiKeyEnv": ""}
 
+    def test_the_evaluation_job_can_grade_with_the_projects_llm_gateway(self):
+        # hopsworks needs no key or address: the model is the job's llm pick
+        evals, session = client(
+            Reply({"name": "nightly", "llm": {"source": "EXTERNAL", "id": "gpt"}}),
+            Reply({"name": "nightly"}),
+            Reply({"name": "review"}),
+        )
+        job = evals.jobs.ensure_eval_job(
+            7, judge_provider="hopsworks", llm={"source": "EXTERNAL", "id": "gpt"}
+        )
+        sent = session.sent[0][3]
+        assert sent["judgeProvider"] == "hopsworks"
+        assert sent["llm"] == {"source": "EXTERNAL", "id": "gpt"}
+        assert job.llm == {"source": "EXTERNAL", "id": "gpt"}
+
+        # DEFAULT is how the job goes back to the project's default model
+        evals.jobs.update_eval_job("nightly", llm={"source": "DEFAULT"})
+        assert session.sent[1][3] == {"llm": {"source": "DEFAULT"}}
+
+        evals.jobs.update_review_job(
+            "review", provider="hopsworks", llm={"source": "PROJECT", "id": "qwen"}
+        )
+        assert session.sent[2][3] == {
+            "provider": "hopsworks",
+            "llm": {"source": "PROJECT", "id": "qwen"},
+        }
+
     def test_a_manual_job_run_can_name_the_window_it_samples(self):
         # A scheduled fire grades what arrived since the last one. Trying an
         # evaluator out means naming a window -- yesterday afternoon, twenty
@@ -2289,6 +2316,36 @@ MANIFEST = Reply({"endpoints": {"chat": "/v1/chat", "run": "/v1/run"}})
 
 
 class TestChatStream:
+    def test_sse_is_the_run_as_the_agent_sent_it(self):
+        # For a server that relays the run: every line, the lifecycle events and
+        # the keep-alive comments included, whatever the transport handed over.
+        lines = [
+            'data: {"type": "RUN_STARTED", "threadId": "t1", "runId": "r1"}',
+            "",
+            b": keep-alive",
+            b"",
+            'data: {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m1", "delta": "Hi"}\r\n',
+            "\r\n",
+            'data: {"type": "RUN_ERROR", "message": "the model refused"}\n',
+            "",
+        ]
+        stream = ChatStream(iter(lines))
+        assert not stream._exhausted
+        assert list(stream.sse()) == [
+            'data: {"type": "RUN_STARTED", "threadId": "t1", "runId": "r1"}\n',
+            "\n",
+            ": keep-alive\n",
+            "\n",
+            'data: {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m1", "delta": "Hi"}\n',
+            "\n",
+            # An event like the others, not an exception.
+            'data: {"type": "RUN_ERROR", "message": "the model refused"}\n',
+            "\n",
+        ]
+        assert stream._exhausted
+        # Relayed, not read.
+        assert stream.text == ""
+
     def test_the_stream_yields_text_and_keeps_tools_and_the_completed_reply(self):
         _, agent7, session = agent(
             MANIFEST,
