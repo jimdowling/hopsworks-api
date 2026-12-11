@@ -259,12 +259,7 @@ def system_list(ctx: click.Context, factory: str | None) -> None:
 
 
 @system_group.command("register")
-@click.argument(
-    "path",
-    required=False,
-    type=click.Path(exists=True, file_okay=False, path_type=Path),
-    default=".",
-)
+@click.argument("slug_or_dir", required=False, default=".")
 @click.option("--name", help="Display name; defaults to the directory name.")
 @click.option(
     "--factory",
@@ -272,16 +267,19 @@ def system_list(ctx: click.Context, factory: str | None) -> None:
 )
 @click.pass_context
 def system_register(
-    ctx: click.Context, path: Path, name: str | None, factory: str | None
+    ctx: click.Context, slug_or_dir: str, name: str | None, factory: str | None
 ) -> None:
-    """Register the system in PATH (default: the current directory), or refresh its entry.
+    """Register the system SLUG_OR_DIR (default: the current directory), or refresh its entry.
 
     Args:
         ctx: Click context.
-        path: The system's directory, the one holding its system.yaml.
+        slug_or_dir: The system's slug or directory, found as the lease commands find it: a build runs in the system's own directory and names it by slug.
         name: Display name.
         factory: The factory that built it.
     """
+    path = _system_path(slug_or_dir) or Path(slug_or_dir)
+    if not path.is_dir():
+        raise click.ClickException(f"no system {slug_or_dir!r} under {Path.cwd()}")
     entry = register(ctx, path, name, factory)
     output.success(f"Registered {entry.get('name')} at {entry.get('pathToCode')}")
 

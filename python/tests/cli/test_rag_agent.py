@@ -426,3 +426,53 @@ def test_the_app_uses_only_relative_urls():
 
 
 # endregion
+
+
+# region The guide
+
+
+GUIDE = RAG.parent / "rag-agent.md"
+TEMPLATE = RAG.parent / "system_template"
+
+
+def _expand(word: str) -> list[str]:
+    """`word` with its first `{a,b}` group expanded, as the shell does."""
+    found = re.search(r"\{([^{}]+)\}", word)
+    if not found:
+        return [word]
+    return [
+        path
+        for option in found.group(1).split(",")
+        for path in _expand(word[: found.start()] + option + word[found.end() :])
+    ]
+
+
+def test_the_guide_removes_only_files_the_template_ships():
+    command = re.search(r"```bash\nrm -f (.*?)```", GUIDE.read_text(), re.S).group(1)
+    words = command.replace("\\\n", " ").split()
+    paths = [path for word in words for path in _expand(word)]
+    assert len(paths) == 13
+    for path in paths:
+        assert (TEMPLATE / path.replace("<slug_pkg>", "slug_pkg")).is_file(), path
+
+
+def test_the_environments_start_first_and_are_waited_on_by_their_exit_files():
+    guide = GUIDE.read_text()
+    order = guide[guide.index("## Build order") : guide.index("## What `system.yaml`")]
+    assert order.index("start both environments") < order.index("the backfill job")
+    recipe = guide[guide.index("## The environments") : guide.index("## train")]
+    # A search for the process finds the shell that runs the search.
+    assert "pgrep" not in recipe
+    assert recipe.count('.exit") >') == 2
+    assert "until [ -s" in recipe
+
+
+def test_the_build_command_waits_on_exits():
+    build = (
+        Path(scaffold.__file__).resolve().parent / "templates" / "hops-build.md"
+    ).read_text()
+    assert "**Start slow work first and go on.**" in build
+    assert "**Wait on an exit, never on a process search.**" in build
+
+
+# endregion

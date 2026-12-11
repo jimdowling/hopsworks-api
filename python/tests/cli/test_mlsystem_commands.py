@@ -170,6 +170,34 @@ def test_an_ambiguous_name_needs_the_id(project, registry):
     assert "2 systems are named 'Churn'; use its id" in done.output
 
 
+@pytest.mark.parametrize("where", ["inside", "above"])
+def test_register_finds_the_system_by_its_slug(project, home, monkeypatch, where):
+    system = home / "helpdesk-example"
+    system.mkdir()
+    (system / "system.yaml").write_text("schema_version: 1\n")
+    seen = []
+
+    def register(ctx, path, name=None, factory=None):
+        seen.append(path.resolve())
+        return {"name": "helpdesk-example", "pathToCode": "/Projects/p/x"}
+
+    monkeypatch.setattr(mlsystem, "register", register)
+    # A build runs in the system's own directory and names it by slug.
+    monkeypatch.chdir(system if where == "inside" else home)
+    done = CliRunner().invoke(
+        cli, ["factory", "system", "register", "helpdesk-example"]
+    )
+    assert done.exit_code == 0, done.output
+    assert seen == [system.resolve()]
+
+
+def test_register_refuses_a_slug_it_cannot_find(project, home, monkeypatch):
+    monkeypatch.chdir(home)
+    done = CliRunner().invoke(cli, ["factory", "system", "register", "nowhere"])
+    assert done.exit_code == 1
+    assert "no system 'nowhere'" in done.output
+
+
 # endregion
 
 # region delete

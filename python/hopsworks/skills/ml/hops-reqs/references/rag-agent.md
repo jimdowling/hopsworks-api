@@ -19,6 +19,41 @@ example's (`helpdesk_doc_chunks`, `user_events`, `helpdesk_embedder`,
 `helpdeskagent`). Copy each file into the system and change only those names:
 the code is tested as it is.
 
+## Build order
+
+The two environments take the longest, about seven minutes, and need only the slug and `requirements.txt`.
+They start first, and everything that does not need them is done while they install:
+
+1. As the build starts, before the documents question: remove the template's tabular files, copy `rag_agent/requirements.txt` into the system and start both environments in the background (**The environments**).
+2. `reqs`, then `data` up to the backfill job, submitted with `--run` and no `--wait`: it takes about five minutes, most of them its materialization job.
+3. While those run: copy `ingest_docs.py`, `register_embedder.py`, `agent.py` and `app/` into the system, write their tests and the benchmark, lint, and commit.
+4. Once the backfill has finished (`hops job history <slug>-data-backfill`): count its rows, read one user online and start the live writer.
+5. Once `<slug>-jobs-env` is installed: `train`, then `features`.
+6. Once `<slug>-agent-env` is installed and `features` is met: `infer`, and the app in the same turn.
+
+A step whose environment or job is still running goes on with the next step that does not need it.
+With nothing else left, wait as **The environments** says.
+
+The system template is made for tabular systems, and its training, inference and parity files fail their tests in a RAG agent.
+Remove them in one command before the first commit:
+
+```bash
+rm -f src/<slug_pkg>/{training_pipeline,evaluate,charts,feature_pipeline,inference_pipeline,parity,predictor}.py \
+  tests/unit/{test_training,test_features,test_inference}.py tests/integration/test_parity.py benchmarks/benchmark_{features,inference}.py
+```
+
+The benchmark is written for the agent, as **infer** says: the template's has no agent mode.
+
+## What `system.yaml` records
+
+Nothing is trained, so the training records of a tabular system are refused here:
+
+- `requirements.operations` has `features` (`run: scheduled`) and `data` (`run: continuous`), and no `training` entry.
+- `training` is `{required: false, embedding_model: {repo, revision, name, version, dimension}, job: {name, execution, commit, state}, status: met}`, with `runs` left empty: a `runs` row is a training run with a verdict and a `<ident>_research` model.
+- A `runs` row of a feature pipeline has `run_id`, `n`, `attempt` and `commit`, and a `tests.last_run` has `run_id`, `when` and `commit`.
+- `set.py` validates the whole file, so one refused field refuses every field of the call: write a phase's fields in one call and read the refusal, which names the field.
+- A cron expression inside a `{...}` value is quoted (`"0 0 2 * * ?"`): its `?` and `*` end the YAML mapping otherwise.
+
 ## reqs: the documents
 
 Create the docs directory without asking: `hops files mkdir <data.docs.path>`
@@ -51,6 +86,10 @@ events with an online read filtered on `user_id`
 online-enabled and `user_id` is part of its key. `met` when the backfill is
 materialized and an online read for one user returns rows.
 
+Submit the backfill with `--run` and no `--wait`, and go on with step 3 of the build order.
+Commit before `bundle.py make`, which refuses a tree with uncommitted changes, and upload the bundle before the job that reads it is deployed.
+The live writer starts only after the backfill has finished, since both create the feature group when it is missing.
+
 ## The environments
 
 Two, because Hopsworks runs jobs only in an environment built from a feature or
@@ -59,11 +98,24 @@ install the same `requirements.txt`, so documents and questions are embedded by
 the same library versions:
 
 ```bash
-hops env clone <slug>-jobs-env --from torch-training-pipeline     # ingestion and registration jobs
-hops env install <slug>-jobs-env -f requirements.txt
-hops env clone <slug>-agent-env --from torch-inference-pipeline   # the agent deployment
-hops env install <slug>-agent-env -f requirements.txt
+L=${HOPSFS_USER_HOME_DIR:-$HOME}/Logs/factory/<slug>; mkdir -p "$L"
+# The ingestion and registration jobs.
+(hops env clone <slug>-jobs-env --from torch-training-pipeline && hops env install <slug>-jobs-env -f requirements.txt; echo $? > "$L/env-jobs.exit") > "$L/env-jobs.log" 2>&1
+# The agent deployment.
+(hops env clone <slug>-agent-env --from torch-inference-pipeline && hops env install <slug>-agent-env -f requirements.txt; echo $? > "$L/env-agent.exit") > "$L/env-agent.log" 2>&1
 ```
+
+Each line is one background command, started as the `/hops-build` rule on slow work says, both at once.
+Its `.exit` file is the only sign that an environment is ready: `0` is installed, another number failed and the log beside it says why, and no file means it is still installing.
+`cat "$L"/env-*.exit` reads them without waiting.
+To wait with nothing else to do, block on the file, for under ten minutes a call:
+
+```bash
+timeout 540 sh -c 'until [ -s "$0" ]; do sleep 5; done' "$L/env-jobs.exit"; cat "$L/env-jobs.exit"
+```
+
+Never wait on a search for the `hops env` process: the search finds the shell that runs it and never ends.
+On a resume, `hops env list` shows an environment an earlier build made: use it, since cloning it again fails.
 
 `requirements.txt` is `rag_agent/requirements.txt`, copied into the system. The
 app runs in `python-agent-pipeline`, which ships FastAPI.
@@ -132,3 +184,6 @@ customer picker (the users with events), the question and Send (Enter sends, Shi
 `{user_id, query}` to `/api/ask`. The app calls the agent deployment and adds the answer to the thread, rendered
 from Markdown with chips for the documents it cited; selecting an answer shows its passages, each with a link to
 its document, and the events the agent read in the side panel. The app calls no LLM itself.
+
+Smoke-test it from the Terminal with FastAPI's `TestClient` on `app/app.py` (`GET /api/users`, then `POST /api/ask` for one user), which reads the live feature group and deployment.
+The app's own URL needs a browser login and `kubectl exec` is refused in a Terminal, so neither tests it.
