@@ -73,6 +73,8 @@ _MONITORING_JOB = re.compile(r"^(\w+)_(\d+)_run_fm_(\w+)$")
 _LOGGING_JOB = re.compile(r"^(\w+)_(\d+)_log_\d+_offline_fg_materialization$")
 # Every ontology system's directory of its graph's copies; no system owns it whole.
 _ONTOLOGY_COPIES = "Resources/ontology"
+# Where a chat app that runs from the project keeps its page and server.
+_CHAT_APPS = "Resources/chat-apps"
 # What an ontology system writes into the description of each entity resolution group it creates.
 _MADE_BY = re.compile(r"(?<![\w-])ontology system ([^\s;]+); term ")
 
@@ -297,11 +299,14 @@ def inventory(doc: dict, slug: str) -> list[Asset]:
                 add(Asset("model", named.group(1)))
         if path[:1] == ("inference",) and isinstance(node.get("deployment"), str):
             add(Asset("deployment", node["deployment"]))
-        # An ontology system's vLLM deployments, which the project's ontology systems share.
+        # An ontology system's vLLM deployments, which the project's ontology systems share,
+        # and its chat agent, which Hopsworks deletes with its chat app but not the app's folder.
         if path == ("serving", "deployments") and isinstance(
             node.get("deployment"), str
         ):
             add(Asset("deployment", node["deployment"]))
+            if isinstance(node.get("chat_app"), str):
+                add(Asset("directory", f"{_CHAT_APPS}/{node['chat_app']}"))
         if parent == "connector" and node.get("created") and node.get("name"):
             add(Asset("data source", str(node["name"])))
         # An ingestion's data source is the system's only when the build created it.

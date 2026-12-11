@@ -2162,29 +2162,184 @@ def test_the_app_phase_creates_the_app_and_starts_it_after_its_translation(
     readme = (REF / "README.md").read_text()
     section = readme[readme.index("## app\n") : readme.index("## sources\n")]
     steps = [
-        section.index("1. **Create it.**"),
-        section.index("2. **Its language.**"),
-        section.index("3. **Start it.**"),
+        section.index("1. **Deploy the chat agent.**"),
+        section.index("2. **Create it.**"),
+        section.index("3. **Its language.**"),
+        section.index("4. **Start it.**"),
+        section.index("5. **The agent's chat app.**"),
     ]
     assert steps == sorted(steps)
-    assert "[The UI language](#the-ui-language)" in section[steps[1] : steps[2]]
+    assert "[The UI language](#the-ui-language)" in section[steps[2] : steps[3]]
     project = mock.Mock()
     apps = project.get_app_api.return_value
     apps.get_app.return_value = None
     monkeypatch.setattr(hopsworks, "login", lambda *a, **k: project)
 
-    exec(compile(_readme_python("1. **Create it.**"), "README.md", "exec"), {})
+    exec(compile(_readme_python("2. **Create it.**"), "README.md", "exec"), {})
 
     # Created only: the translation runs before the app's first start.
     apps.create_app.assert_called_once()
     apps.create_app.return_value.run.assert_not_called()
 
     apps.get_app.return_value = mock.Mock()
-    start = _readme_python("3. **Start it.**").replace('"<slug>"', '"sales"')
+    start = _readme_python("4. **Start it.**").replace('"<slug>"', '"sales"')
     exec(compile(start, "README.md", "exec"), {})
 
     apps.get_app.assert_called_with("sales")
     apps.get_app.return_value.run.assert_called_once_with(await_serving=True)
+
+
+def test_the_app_phase_deploys_the_chat_agent_before_the_app(monkeypatch):
+    import hopsworks
+
+    project = mock.Mock()
+    serving = project.get_agent_serving.return_value
+    agent = serving.deploy_agent.return_value
+    agent.is_running.return_value = False
+    monkeypatch.setattr(hopsworks, "login", lambda *a, **k: project)
+    code = (
+        _readme_python("1. **Deploy the chat agent.**")
+        .replace('"<slug>"', '"sales-ontology"')
+        .replace('"<ENV>"', '"python-agent-pipeline"')
+    )
+
+    exec(compile(code, "README.md", "exec"), {})
+
+    (entry,), options = serving.deploy_agent.call_args
+    assert entry == "agent.py"
+    assert options["name"] == "salesontologyagent"
+    assert options["environment"] == "python-agent-pipeline"
+    assert options["chat_config"] == "hopsworks"
+    assert options["tracing"] == {"enabled": True}
+    # The conversations only: the agent folds and searches nothing, so it names no model.
+    assert "llm" not in options
+    assert options["memory"].to_dict() == {
+        "enabled": True,
+        "long_term": False,
+        "search": {"enabled": False},
+    }
+    # Started, not waited for: the app's start takes longer.
+    agent.start.assert_called_once_with(await_running=5)
+    agent.restart.assert_not_called()
+
+    # A running agent takes the new code by a restart; one still starting is no error.
+    agent.is_running.return_value = True
+    agent.restart.side_effect = RuntimeError("has not started within 5 seconds")
+    exec(compile(code, "README.md", "exec"), {})
+    agent.restart.assert_called_once_with(await_running=5)
+
+
+def test_the_agent_gets_its_chat_app_from_the_folder_holding_the_ontologys_page(
+    monkeypatch,
+):
+    import time
+
+    import hopsworks
+
+    readme = (REF / "README.md").read_text()
+    step = readme[
+        readme.index("5. **The agent's chat app.**") : readme.index(
+            "Serving means `/health` answered the readiness probe;"
+        )
+    ]
+    # The page is in the folder before the chat app first starts from it.
+    assert step.index("mkdir -p /hopsfs/Resources/chat-apps/${AGENT}_chat/web") < (
+        step.index("```python")
+    )
+    assert (
+        'sed "s|<app>|$SLUG|" $REF/chat/web/main.jsx > '
+        "/hopsfs/Resources/chat-apps/${AGENT}_chat/web/main.jsx"
+    ) in step
+    assert "cp $REF/chat/web/ontology.css" in step
+
+    project = mock.Mock()
+    agent = project.get_agent_serving.return_value.get_agent.return_value
+    states = iter(["Starting", "Starting", "Running"])
+    agent.get_state.side_effect = lambda: SimpleNamespace(status=next(states))
+    agent.customize_chat_app.return_value.name = "salesontologyagent_chat"
+    apps = project.get_app_api.return_value
+    serving = iter([False, True, True])
+    apps.get_app.side_effect = lambda name: SimpleNamespace(serving=next(serving))
+    waits = []
+    monkeypatch.setattr(time, "sleep", waits.append)
+    monkeypatch.setattr(hopsworks, "login", lambda *a, **k: project)
+    code = _readme_python("5. **The agent's chat app.**").replace(
+        '"<slug>"', '"sales-ontology"'
+    )
+
+    exec(compile(code, "README.md", "exec"), {})
+
+    project.get_agent_serving.return_value.get_agent.assert_called_with(
+        "salesontologyagent"
+    )
+    agent.create_chat_app.assert_called_once_with("salesontologyagent_chat")
+    agent.customize_chat_app.assert_called_once_with()
+    apps.get_app.assert_called_with("salesontologyagent_chat")
+    # Twice for the agent, once for the chat app.
+    assert waits == [5, 5, 5]
+
+
+def test_the_chat_page_names_the_app_and_finds_the_answer_the_agent_links():
+    page = (REF / "chat" / "web" / "main.jsx").read_text()
+    assert 'const APP = "../<app>/";' in page
+    assert (REF / "chat" / "web" / "ontology.css").is_file()
+    assert 'import "./ontology.css";' in page
+    # The link the ontology app's agent ends a reply with (auto_ontology/agent/turn.py).
+    kept = re.search(r"const KEPT = /(.+)/;", page).group(1)
+    pattern = re.compile(kept.replace(r"\/", "/"))
+    conversation = "11111111-2222-3333-4444-555555555555"
+    message = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+    reply = (
+        "Sales were 12.\n\n[Open this answer in the ontology app]"
+        f"(https://host/hopsworks-api/pythonapp/shop/bank/#/chat?focus={conversation}"
+        f"&message={message})"
+    )
+    found = pattern.search(reply)
+    assert found is not None
+    assert found.groups() == (conversation, message)
+    assert reply[: found.start()] == "Sales were 12."
+    assert pattern.search("Sales were 12. See [the docs](https://host/#/chat).") is None
+    # The answer is the app's own page of it, and its steps are named by the app.
+    assert "`${APP}#/answer/${conversation}/${message}`" in page
+    assert "api/custom-analyses/suggestions" in page
+
+
+def test_the_agents_launcher_names_the_system_the_app_phase_writes_into_it():
+    code = [
+        line
+        for line in (REF / "agent.py").read_text().splitlines()
+        if line and not line.startswith("#")
+    ]
+    body = code[code.index('"""') + 1 :] if '"""' in code else code
+    assert "from auto_ontology.agent.app import build_app" in body
+    assert 'SYSTEM = "/hopsfs/<SYSTEM_DIR>"' in body
+    assert "agent_app = build_app(SYSTEM)" in body
+    # Guarded, as the app's launcher is: an import of the module starts no server.
+    assert body[-3:] == [
+        'if __name__ == "__main__":',
+        "    import uvicorn",
+        '    uvicorn.run(agent_app, host="0.0.0.0", port=8080)',
+    ]
+    readme = (REF / "README.md").read_text()
+    app = readme[readme.index("\n## app\n") : readme.index("\n## sources\n")]
+    assert 'sed "s|<SYSTEM_DIR>|$SYSTEM_DIR|" $REF/agent.py > agent.py' in app
+
+
+def test_the_readme_records_the_agent_and_asks_through_it():
+    readme = (REF / "README.md").read_text()
+    app = readme[readme.index("\n## app\n") : readme.index("\n## sources\n")]
+    assert "`{deployment: <agent>, role: agent, chat_app: <agent>_chat}`" in app
+    assert "chat: agent" in app and "`chat: app`" in app
+    record = readme[readme.index("\n## system.yaml\n") : readme.index("\n## reqs\n")]
+    assert (
+        "- {deployment: salesontologyagent, role: agent, chat_app: "
+        "salesontologyagent_chat}"
+    ) in record
+    move = readme[readme.index("### Moving a built system") : readme.index("## models")]
+    assert "run steps 1 and 5 of the [app](#app) phase again" in move
+    verify = readme[readme.index("\n## verify\n") :]
+    assert "agent.chat(" in verify and "subject=member" in verify
+    assert "conversation_id=first.conversation_id" in verify
 
 
 @pytest.fixture

@@ -2172,6 +2172,30 @@ def test_the_definitions_members_wrote_under_the_root_are_listed(monkeypatch):
     )
 
 
+def test_an_ontology_systems_chat_agent_goes_with_its_chat_apps_folder():
+    from hopsworks.cli import teardown
+
+    doc = _ontology("sales-ontology")
+    doc["serving"]["deployments"].insert(
+        0,
+        {
+            "deployment": "salesontologyagent",
+            "role": "agent",
+            "chat_app": "salesontologyagent_chat",
+        },
+    )
+
+    assets, kept = teardown.plan(
+        doc, "sales-ontology", {"hr-ontology": _ontology("hr-ontology")}
+    )
+
+    planned = [str(a) for a in assets]
+    # Its name carries the slug, so it needs no description to prove whose it is.
+    assert "deployment salesontologyagent" in planned
+    assert "directory Resources/chat-apps/salesontologyagent_chat" in planned
+    assert not any("salesontologyagent" in line for line in kept)
+
+
 def test_deployments_another_ontology_system_names_are_kept():
     from hopsworks.cli import teardown
 

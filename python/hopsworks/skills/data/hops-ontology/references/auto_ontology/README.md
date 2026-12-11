@@ -60,6 +60,7 @@ An example system never asks: a gap goes under `unavailable` and is named at the
 
 Besides the phase blocks, record these keys exactly as shown, here for the slug `sales-ontology`: every name containing `sales-ontology` or `sales_ontology` follows the slug, the models and deployments keep their names, and every model version is the one the models phase imported or reused.
 The schedules are for `daily`; `weekly` is `0 0 2 ? * MON`, `0 30 2 ? * MON` and `0 0 3 ? * MON`, and `on_demand` records no `schedule`; the `documents` pipeline is there only with documents, and the `translate` pipeline only with a UI language other than `en`.
+The `agent` deployment is the system's chat agent, which every system has.
 The example has every model local: with neither `llm_mode` nor `llm_fast_mode` local leave out `model` and the `nemotronllm` deployment; with `embedding_mode` not local leave out the `nemotronembed` deployment and record `embedding_model` and any deployment of it as the README's models phase does, none for an embedding model on the gateway.
 `time_spine.created` is true only when the sources phase created the feature group.
 
@@ -82,6 +83,7 @@ embedding_model: {name: Nemotron_3_5_Embed_1B_BF16, version: <imported version>}
 model: {name: NVIDIA_Nemotron_3_5_Lightning_30B_A3B_FP8, version: <imported version>}
 serving:
   deployments:
+    - {deployment: salesontologyagent, role: agent, chat_app: salesontologyagent_chat}
     - {deployment: nemotronllm, role: llm, model: NVIDIA_Nemotron_3_5_Lightning_30B_A3B_FP8, model_version: <imported version>, shared: true}
     - {deployment: nemotronembed, role: embed, model: Nemotron_3_5_Embed_1B_BF16, model_version: <imported version>, shared: true}
 ```
@@ -425,6 +427,8 @@ print(apps.get_app(SLUG).environment_name)
 ```
 
 A translation that fails leaves the app in English for the text the run did not translate: tell the user with the log it printed, and run it again as [The UI language](#the-ui-language) says once the cause is fixed.
+Then run steps 1 and 5 of the [app](#app) phase again, after copying the agent's launcher as that phase does: they deploy the chat agent in `ENV` from the new commit's code, and give its chat app the page this skill ships.
+A system built before it had a chat agent gets one this way: record it under `serving.deployments` and `chat: agent` in the `app` block, as the app phase says.
 Then record the new `env` block and resume the schedules.
 Tell the user which environment the system moved from and to.
 A system that moved from `python-feature-pipeline` itself must move before its app next starts on an image without the app, or the app does not start.
@@ -791,13 +795,46 @@ Any other sentence-transformers model is saved the same way, under a name the us
 
 ## app
 
-Copy the launchers verbatim, then create the app in `$ENV`, translate its text when `ontology.yaml` has `ui`, and start it.
+Copy the launchers, the agent's with the system's directory written into it, then deploy the system's chat agent, create the app in `$ENV`, translate its text when `ontology.yaml` has `ui`, start it, and give the agent its chat app.
 
 ```bash
 cp $REF/app.py . && mkdir -p jobs && cp $REF/jobs/*.py jobs/
+sed "s|<SYSTEM_DIR>|$SYSTEM_DIR|" $REF/agent.py > agent.py
 ```
 
-1. **Create it.**
+1. **Deploy the chat agent.**
+   The chat is an agent deployment of the Hopsworks agent SDK, `<slug without dashes>agent`: it holds each member's conversations, traces every turn and records the thumbs a member gives a reply on its trace.
+   It runs no model: it asks the app, which reads the ontology, for whoever is chatting, so it is small and makes no LLM call of its own.
+   It is started here and not waited for, since the app's start below takes longer.
+
+   ```python
+   import hopsworks
+   from hsml.deployment_memory_config import DeploymentMemoryConfig
+   from hsml.resources import PredictorResources, Resources
+
+   SLUG, ENV = "<slug>", "<ENV>"
+   AGENT = "".join(c for c in SLUG if c.isalnum()) + "agent"   # a deployment's name takes letters and digits only
+   agent = hopsworks.login().get_agent_serving().deploy_agent(
+       "agent.py",
+       name=AGENT,
+       environment=ENV,                        # the app's: it ships the agent's code and the agent SDK
+       description=f"Chat agent of the ontology system {SLUG}",
+       framework="custom",                     # its steps are its own spans
+       chat_config="hopsworks",                # it speaks the Hopsworks agent protocol
+       tracing={"enabled": True},              # the thumbs are recorded on a turn's trace
+       # The conversations only: the app plans a question with the turns it kept itself,
+       # so nothing is folded or searched here, and the agent needs no model.
+       memory=DeploymentMemoryConfig(long_term=False, search=False),
+       resources=PredictorResources(limits=Resources(cores=None, memory=1024, gpus=None)),
+   )
+   try:
+       agent.restart(await_running=5) if agent.is_running() else agent.start(await_running=5)
+   except Exception as starting:               # still starting after the first poll, as expected
+       print(type(starting).__name__, str(starting)[:200])
+   print(agent.name, agent.id)
+   ```
+
+2. **Create it.**
 
    ```python
    import hopsworks
@@ -822,10 +859,10 @@ cp $REF/app.py . && mkdir -p jobs && cp $REF/jobs/*.py jobs/
    print(app.name, app.state)
    ```
 
-2. **Its language.** With `ui` in `ontology.yaml`, run the block of [The UI language](#the-ui-language) now, once: it creates `<slug>-translate` and runs it, and the first page a member sees is then in that language.
+3. **Its language.** With `ui` in `ontology.yaml`, run the block of [The UI language](#the-ui-language) now, once: it creates `<slug>-translate` and runs it, and the first page a member sees is then in that language.
    The job looks the app up as every job of the system does, so it runs after the app exists, and needs none of the app's tables, so it runs before the app first starts.
    A run that fails printed the end of its log: tell the user what it says and go on, since the app then shows English; [The UI language](#the-ui-language) says how to run it again.
-3. **Start it.**
+4. **Start it.**
 
    ```python
    import hopsworks
@@ -837,6 +874,43 @@ cp $REF/app.py . && mkdir -p jobs && cp $REF/jobs/*.py jobs/
    print(app.state, app.serving, app.table_prefix, app.table_count)
    ```
 
+5. **The agent's chat app.**
+   The app's **Chat** page is the agent's chat app, a second Hopsworks app that runs the agent SDK's chat page (`@hopsworks/agent-chat`, in `python-app-pipeline`) with the ontology's page: the questions a conversation starts from, the chat's steps, and under each reply the answer's query, chart or table as the app shows them.
+   Its page goes into the chat app's folder first, with the app's name written into it, so that the chat app's first start from that folder builds it.
+
+   ```bash
+   AGENT=$(python -c "print(''.join(c for c in '$SLUG' if c.isalnum()) + 'agent')")
+   mkdir -p /hopsfs/Resources/chat-apps/${AGENT}_chat/web
+   sed "s|<app>|$SLUG|" $REF/chat/web/main.jsx > /hopsfs/Resources/chat-apps/${AGENT}_chat/web/main.jsx
+   cp $REF/chat/web/ontology.css /hopsfs/Resources/chat-apps/${AGENT}_chat/web/
+   ```
+
+   ```python
+   import time
+
+   import hopsworks
+
+   SLUG = "<slug>"
+   AGENT = "".join(c for c in SLUG if c.isalnum()) + "agent"
+   project = hopsworks.login()
+   agent = project.get_agent_serving().get_agent(AGENT)
+   status = agent.get_state().status
+   for _ in range(120):                        # ten minutes at most; it was started in step 1
+       if status in ("Running", "Failed", "Stopped"):
+           break
+       time.sleep(5)
+       status = agent.get_state().status
+   print(agent.name, status)
+   agent.create_chat_app(f"{AGENT}_chat")      # the one it has, when it has one
+   chat = agent.customize_chat_app()           # starts it again from Resources/chat-apps/<agent>_chat
+   apps = project.get_app_api()
+   for _ in range(60):                         # five minutes at most
+       if apps.get_app(chat.name).serving:
+           break
+       time.sleep(5)
+   print(chat.name, apps.get_app(chat.name).serving)
+   ```
+
 Serving means `/health` answered the readiness probe; a `table_count` above zero means the app created its tables on start.
 With `embedding_mode: cpu` the app copies the model's files to its pod's disk and loads them before it serves, which each start of a pod waits for; it refuses to start, naming the fix, when its environment has no torch or sentence-transformers, the model's version is not in the Model Registry, or the model answers another size than `embedding.dimension`.
 Every job but `<slug>-translate` refuses to start until the app has created its tables, so the app comes before the `sources` phase.
@@ -844,8 +918,12 @@ Then check it through the app proxy: `hops ontology status <slug>` prints the fa
 An error that names `hopsable_proxy_enabled` means the cluster has app proxy tokens off, which every `hops ontology` command needs, and with them the checks of `compile` and all of `verify`: set `app` `unmet` with that reason, tell the user that a cluster administrator sets the variable `hopsable_proxy_enabled` to `true`, and stop, since the build resumes at this check once it is on.
 A Terminal refuses `kubectl port-forward` and `kubectl exec`, so nothing reaches the app around the proxy.
 A failed start: `hops app logs <slug>`, fix, `hops app start <slug>`, at most five times.
+The agent's state is `Running` once its pod answers; one that failed says why in `hops deployment logs <agent>`.
+The chat app's log (`hops app logs <agent>_chat`) says when its page did not build, in which case it serves the SDK's default page: the chat still answers, without the ontology's starting questions or the results under the replies.
+While the agent has no chat app that serves, the app's **Chat** page is the app's own chat, which asks the app directly and records no trace or feedback: when the agent or its chat app did not start, tell the user why, record `chat: app` in the `app` block, and go on.
 
-Record `app: {status: met, name: <slug>, url: /hopsworks-api/pythonapp/<project>/<slug>/, table_prefix: <prefix>, ui: {language: <code>, translated: <true or false>}}`: the phase's block is the app's; `ui` only with `ui` in `ontology.yaml`, and `translated` false with the run's error when it failed.
+Record `app: {status: met, name: <slug>, url: /hopsworks-api/pythonapp/<project>/<slug>/, table_prefix: <prefix>, chat: agent, ui: {language: <code>, translated: <true or false>}}`: the phase's block is the app's; `ui` only with `ui` in `ontology.yaml`, and `translated` false with the run's error when it failed.
+Record the agent under `serving.deployments` as `{deployment: <agent>, role: agent, chat_app: <agent>_chat}`, beside the system's model deployments: it is this system's own, so `hops factory system delete <slug> --assets` deletes it, Hopsworks deletes its chat app with it, and the delete removes the chat app's folder, `Resources/chat-apps/<agent>_chat`.
 With `<slug>-translate`, also record `{name: translate, job: {name: <slug>-translate}}` under `features.pipelines`, beside the jobs the sources phase records.
 
 ### The UI language
@@ -1170,6 +1248,27 @@ time hops ontology ask $SLUG "What does <one of those terms> mean?" --json
 
 The answer's `semantic_query.kind` is `document`, or a query's kind with `with_documents` true, and its `passages` hold at least one with a `number`, which its text cites as `[<number>]`, the `name` of one of the system's documents and the `quote`; `hops ontology documents list $SLUG` lists the documents.
 An answer without such a passage sets `verify` `unmet` with the question and the answer's kind.
+Then ask the first question again through the chat agent, as the app's **Chat** page does, and a follow-up in the same conversation:
+
+```python
+import os
+import pathlib
+
+import hopsworks
+
+SLUG = "<slug>"
+AGENT = "".join(c for c in SLUG if c.isalnum()) + "agent"
+member = pathlib.Path(os.environ["HOPSFS_USER_HOME_DIR"]).name   # the agent answers for a member of the project
+agent = hopsworks.login().get_agent_serving().get_agent(AGENT)
+first = agent.chat("<the first question>", subject=member, timeout=300)
+print(first.text)
+again = agent.chat("Show that as a table", conversation_id=first.conversation_id, subject=member, timeout=300)
+print(again.text)
+```
+
+The first reply is the answer `hops ontology ask` gave, ending with a link to the kept answer in the app, and the second says it shows the first one's result again with no query run: the agent reaches the app, and the conversation carries from one question to the next.
+A reply that says the app is not answering, or that names no member, sets `verify` `unmet` with that reply.
+
 Then run `hops ontology status <slug>` (exits 0 when ready) and `hops factory system status <slug>`, fix what fails, and run them again.
 
 Record each question, answer, kind, metrics, SQL and time, and the documents' question with the documents it cites, and set `system.status: built`:
@@ -1183,7 +1282,7 @@ verify:
   last_run: {when: <UTC>, problems: []}
 ```
 
-Tell the user where the app is (`hops app url <slug>`, and the system's App view in the Factory), that `hops ontology ask` and the MCP tools ask it from a terminal, that the semantic project can be opened and extended in Hopsworks under `Resources/ontology/<slug>/semantic`, or an adopted one at its own root, that a chat answer with rows can be kept on the app's **Dashboard**, shared by the Data owners and Data scientists, and refreshed there without the LLM, and that Observers and Feature store restricted members get the catalog read-only, no chat and no dashboard, since both answer with the login of the member who runs the app.
+Tell the user where the app is (`hops app url <slug>`, and the system's App view in the Factory), that its **Chat** page is the chat of the system's agent deployment, which keeps each member's conversations, so a question can refer to an earlier answer, and takes a thumbs up or down on a reply, recorded with the turn's trace on the agent's page in Hopsworks, that `hops ontology ask` and the MCP tools ask it from a terminal, that the semantic project can be opened and extended in Hopsworks under `Resources/ontology/<slug>/semantic`, or an adopted one at its own root, that a chat answer with rows can be kept on the app's **Dashboard**, shared by the Data owners and Data scientists, and refreshed there without the LLM, and that Observers and Feature store restricted members get the catalog read-only, no chat and no dashboard, since both answer with the login of the member who runs the app.
 With documents, tell them too that what the documents state is used at once, with its citation, and that a Data owner or Data scientist certifies or rejects it on the app's **Documents** page or with `hops ontology documents certify` and `reject`.
 With `ui` in `ontology.yaml`, tell them that the app's own text is in that language, that text from its server, the chat's answers and the data stay as they are, and, when `<slug>-translate` failed, that the app shows English until it runs again ([The UI language](#the-ui-language)).
 Tell them that a Data owner adds files for indexing later in the app's **Data** view, and that the **Terms** page's **Compact** list certifies or removes many Terms at once, as `hops ontology terms certify` and `remove` do.
