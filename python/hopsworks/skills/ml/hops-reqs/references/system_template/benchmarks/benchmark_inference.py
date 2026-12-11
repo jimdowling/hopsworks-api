@@ -14,8 +14,6 @@ out or fails counts as an error and as the maximum latency, never dropped.
 batch: times reading, scoring and writing one window into a throwaway feature
 group it deletes afterwards (`kind: full_window`, or `kind: sample`), for `verify
 benchmark`; during the build the inference job's first full-window run is the measurement.
-agent: the sample questions at `offered_qps` from `concurrency` workers, each for a
-user id with events; throughput is the requests completed over the sending window.
 `--record` writes result.json; the orchestrator imports it as one `measured` line.
 """
 
@@ -268,71 +266,6 @@ def run_realtime(system: dict, protocol: dict, params: dict) -> dict:
     }
 
 
-QUESTIONS = [
-    "Where is my refund?",
-    "How do I return an item?",
-    "My parcel is late, what can I do?",
-    "Can I get a refund for a damaged product?",
-    "How long does delivery take?",
-    "How do I change my billing address?",
-    "Why was I charged twice?",
-    "Do you refund the delivery fee for late parcels?",
-    "What is the return window?",
-    "My item arrived damaged, what now?",
-]
-
-
-def agent_requests(n: int, seed: int = 7) -> list[list[dict]]:
-    """`n` requests in the agent's shape: a sample question for a user id with events (1..500)."""
-    import random
-
-    rng = random.Random(seed)
-    return [
-        [{"user_id": rng.randint(1, 500), "query": QUESTIONS[i % len(QUESTIONS)]}] for i in range(n)
-    ]
-
-
-def meets_agent(summary: dict, sla: dict) -> bool:
-    """p99 and sustained throughput against `sla.agent`, with no failed request."""
-    return (
-        summary["requests"] > 0
-        and summary["p99_ms"] <= sla["p99_ms"]
-        and summary["completed_qps"] >= sla["throughput_qps"] * 0.99
-        and summary["error_rate"] <= sla.get("error_rate_max", 0.0)
-    )
-
-
-def run_agent(system: dict, protocol: dict, params: dict) -> dict:
-    """Send the sample questions to the agent at `offered_qps` and summarize against the SLA.
-
-    Throughput is the completed requests over the sending window: an agent answers in
-    seconds, so the tail of the last requests is latency, not lost throughput.
-    """
-    import hopsworks
-
-    project = hopsworks.login()
-    agent = system["inference"]["agent"]
-    deployment = project.get_model_serving().get_deployment(agent["deployment"])
-    duration_s = params.get("duration_s", protocol["duration_s"])
-    summary = closed_loop(
-        lambda inputs: deployment.predict(inputs=inputs),
-        agent_requests(int(protocol.get("min_requests", 50))),
-        offered_qps=params.get("qps", protocol["offered_qps"]),
-        concurrency=protocol["concurrency"],
-        duration_s=duration_s,
-        warmup_s=protocol["warmup_s"],
-        timeout_ms=protocol["timeout_ms"],
-        min_requests=protocol.get("min_requests", 0),
-    )
-    summary["completed_qps"] = (summary["requests"] - summary["errors"]) / duration_s
-    return {
-        **summary,
-        "kind": "full_window",
-        "deployment_config": deployment_config(deployment),
-        "met": meets_agent(summary, system["requirements"]["sla"]["agent"]),
-    }
-
-
 def run_batch(system: dict, params: dict, run_id: str) -> dict:
     """Time one window end to end into a throwaway prediction group, then delete it."""
     import hopsworks
@@ -407,10 +340,8 @@ def main(argv: list[str] | None = None) -> int:
         result = run_realtime(system, benchmark["protocol"], params)
     elif mode == "batch":
         result = run_batch(system, params, manifest["run_id"])
-    elif mode == "agent":
-        result = run_agent(system, benchmark["protocol"], params)
     else:
-        raise SystemExit(f"unknown inference.mode {mode!r}")
+        raise SystemExit("agent systems are captured at reqs and not built in v1")
     if args.duration:
         result["kind"] = "sample"
         result["met"] = False
