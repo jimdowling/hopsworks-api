@@ -807,7 +807,12 @@ def llm_models(ctx: click.Context) -> dict:
         ) from exc
 
 
-def ask_llm(models: dict, default: dict | None = None) -> dict:
+def ask_llm(
+    models: dict,
+    default: dict | None = None,
+    required: bool = True,
+    question: str = "Which LLM should the agent call?",
+) -> dict:
     """Ask which model of the project's LLM gateway the agent calls, and return the pick.
 
     The first option is the project default model; the others are the models that serve the chat API.
@@ -816,18 +821,24 @@ def ask_llm(models: dict, default: dict | None = None) -> dict:
     Args:
         models: What `ModelServing.get_llm_models` returned.
         default: The pick offered first, such as a preset's.
+        required: False for an optional field, whose project default is accepted unchecked, as `hops factory run` checks it.
+        question: What to ask, such as a factory field's label.
 
     Returns:
         `{"source": "DEFAULT"}`, or the chosen model's `{"source", "id"}`.
 
     Raises:
-        click.ClickException: When the project has no model the agent can call.
+        click.ClickException: When the field is required and the project has no model the agent can call.
     """
     choices = llm_choices(models)
     picks = [{"source": "DEFAULT"}] + [
         {"source": m["source"], "id": m["id"]} for m in choices
     ]
-    usable = [p for p in picks if llm_problem(p, models) is None]
+
+    def problem_of(pick: dict) -> str | None:
+        return None if not required and pick == picks[0] else llm_problem(pick, models)
+
+    usable = [p for p in picks if problem_of(p) is None]
     if not usable:
         raise click.ClickException(
             llm_problem({"source": "DEFAULT"}, models)
@@ -853,8 +864,8 @@ def ask_llm(models: dict, default: dict | None = None) -> dict:
     ]
     first = picks.index(default) if default in picks else picks.index(usable[0])
     while True:
-        picked = picks[_choose("Which LLM should the agent call?", options, first)]
-        problem = llm_problem(picked, models)
+        picked = picks[_choose(question, options, first)]
+        problem = problem_of(picked)
         if problem is None:
             return picked
         output.warn(problem)

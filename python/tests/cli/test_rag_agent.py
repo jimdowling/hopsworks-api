@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 from hopsworks.cli import scaffold
+from hopsworks_common.client.exceptions import ModelServingException, RestAPIError
 
 
 RAG = (
@@ -173,8 +174,8 @@ def _predict(llm=None):
     return predict
 
 
-def _no_default_model():
-    raise RuntimeError("the project has no default model.")
+def _no_default_model(**kwargs):
+    raise ModelServingException("the project has no default model.")
 
 
 def _run(predict, **request):
@@ -244,28 +245,63 @@ def test_the_llm_is_the_workload_model_through_the_sdk_client(monkeypatch):
         def __init__(self, **kwargs):
             made.update(kwargs)
 
+    class AsyncOpenAI:
+        def __init__(self, **kwargs):
+            self.made = kwargs
+            self.chat = SimpleNamespace(completions="async completions")
+
     monkeypatch.setitem(
         sys.modules, "langchain_openai", SimpleNamespace(ChatOpenAI=ChatOpenAI)
     )
+    monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(AsyncOpenAI=AsyncOpenAI))
     client = SimpleNamespace(
         chat=SimpleNamespace(completions="completions"),
         base_url="http://ingress/v1/proja/llmgateway/",
         api_key="serving-key",
+        timeout=60,
+        max_retries=1,
     )
+    asked = {}
+
+    def workload_client(**kwargs):
+        asked.update(kwargs)
+        return client, "default"
+
     predict = _predict()
-    predict.serving = SimpleNamespace(
-        get_workload_llm_client=lambda: (client, "default")
-    )
+    predict.serving = SimpleNamespace(get_workload_llm_client=workload_client)
     llm, problem = predict._llm()
     assert isinstance(llm, ChatOpenAI) and problem is None
+    assert asked == {"timeout": agent.LLM_TIMEOUT_S, "max_retries": agent.LLM_RETRIES}
+    async_client = made.pop("root_async_client")
     assert made == {
         "model": "default",
         "client": "completions",
         "root_client": client,
+        "async_client": "async completions",
+        "base_url": "http://ingress/v1/proja/llmgateway/",
+        # LangChain keeps api_key as a secret it masks; any other argument it serializes.
+        "api_key": "serving-key",
+    }
+    assert async_client.made == {
         "base_url": "http://ingress/v1/proja/llmgateway/",
         "api_key": "serving-key",
         "default_headers": {"Authorization": "ApiKey serving-key"},
+        "timeout": 60,
+        "max_retries": 1,
     }
+
+
+def test_a_failed_llm_lookup_keeps_its_text_out_of_the_answer():
+    def failing(**kwargs):
+        raise RestAPIError(
+            "url",
+            SimpleNamespace(status_code=500, content=b"RAW-BODY", json=dict),
+        )
+
+    predict = _predict()
+    predict.serving = SimpleNamespace(get_workload_llm_client=failing)
+    llm, problem = predict._llm()
+    assert llm is None and "RAW-BODY" not in problem and "logs" in problem
 
 
 @pytest.mark.parametrize(

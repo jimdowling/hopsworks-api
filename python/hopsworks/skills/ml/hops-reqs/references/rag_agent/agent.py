@@ -46,6 +46,9 @@ EVENTS = {"name": "user_events", "version": 1}
 EMBEDDER = "helpdesk_embedder"
 DEFAULT_K = 25
 RECENT_EVENTS = 20
+# An answer the customer waits over a minute for has failed; the retry covers a dropped connection.
+LLM_TIMEOUT_S = 60
+LLM_RETRIES = 1
 
 SYSTEM_PROMPT = """You are a help desk assistant for an online shop.
 Answer the customer's question using only the documents and the customer's recent
@@ -183,21 +186,39 @@ class Agent:
 
         Never raises: the agent starts without an LLM and answers with the context.
         """
+        from hsml.client.exceptions import ModelServingException
+
         try:
-            client, model = self.serving.get_workload_llm_client()
-        except Exception as exc:  # the gateway off, no default model, a failed lookup
+            client, model = self.serving.get_workload_llm_client(
+                timeout=LLM_TIMEOUT_S, max_retries=LLM_RETRIES
+            )
+        except ModelServingException as exc:  # the gateway off, no default model
             return None, str(exc)
+        except Exception:
+            # Its text can hold a raw backend response, which the chat shows.
+            _logger.exception("Could not look up the deployment's LLM")
+            return None, "The deployment's LLM could not be looked up; its logs say why."
+        import openai
         from langchain_openai import ChatOpenAI
 
-        # The SDK's client carries the ApiKey header and transport the gateway needs;
-        # the address and key are repeated for the async client LangChain builds.
+        # Given no async client, LangChain builds one from its own settings, where an
+        # ApiKey header would be serialized with the model into traces; this one
+        # carries the header as the SDK's client does.
+        async_client = openai.AsyncOpenAI(
+            base_url=client.base_url,
+            api_key=client.api_key,
+            default_headers={"Authorization": f"ApiKey {client.api_key}"},
+            timeout=client.timeout,
+            max_retries=client.max_retries,
+        )
         llm = ChatOpenAI(
             model=model,
             client=client.chat.completions,
             root_client=client,
+            async_client=async_client.chat.completions,
+            root_async_client=async_client,
             base_url=str(client.base_url),
             api_key=client.api_key,
-            default_headers={"Authorization": f"ApiKey {client.api_key}"},
             **_temperature(model),
         )
         return llm, None

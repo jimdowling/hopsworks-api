@@ -494,7 +494,6 @@ def factory_run(
     )
     if chosen:
         data = {**data, **(chosen.get("fixed") or {})}
-    _check_llm_picks(spec["form"], data, llm_models)
     slug_answer = factory_spec.slug_of(spec, data)
     reused = (
         _recorded(slug_answer)
@@ -503,6 +502,10 @@ def factory_run(
     )
     if reused is not None:
         agents.refuse_other(reused, agent)
+    else:
+        # The build reads the definition's own answers over the form's; a resumed system keeps its recorded picks.
+        build_answers = (spec.get("build") or {}).get("answers") or {}
+        _check_llm_picks(spec["form"], {**data, **build_answers}, llm_models)
     ctx.meta[agents.AGENT] = agent
     ctx.meta[agents.NEW_SYSTEM] = reused is None
     ctx.meta[agents.HERE] = here
@@ -585,13 +588,19 @@ def _llm_models_once(ctx: click.Context):
 
 
 def _check_llm_picks(form: dict, answers: dict, llm_models) -> None:
-    """Refuse answers whose llm fields pick a model the project cannot call, saying who can change that."""
+    """Refuse answers whose llm fields pick a model the project cannot call, saying who can change that.
+
+    An optional field left at the project default is not checked: the form has no conditions, so it may
+    be the model of a mode not chosen, and the system reports a default it cannot call when it calls it.
+    """
     for field in factory_spec.form_fields(form):
         if field["type"] != "llm":
             continue
         pick = factory_spec.value_at(answers, field.get("key") or field["id"])
         # A missing or malformed answer is reported with the others by answer_problems.
         if pick is None or factory_spec.llm_pick_problems(pick, field["label"]):
+            continue
+        if not field.get("required") and pick == {"source": "DEFAULT"}:
             continue
         problem = factory_spec.llm_problem(pick, llm_models())
         if problem:
@@ -815,7 +824,12 @@ def _ask(form: dict, start: dict, system: dict | None = None, llm_models=None) -
             if field["type"] == "secrets":
                 value = _secrets(field)
             elif field["type"] == "llm":
-                value = build.ask_llm(llm_models(), start.get(field["id"]))
+                value = build.ask_llm(
+                    llm_models(),
+                    start.get(field["id"]),
+                    bool(field.get("required")),
+                    field["label"],
+                )
             elif field["type"] == "entry":
                 value, entry = _ask_entry(field, system or {}, start.get(field["id"]))
                 if field.get("fill"):

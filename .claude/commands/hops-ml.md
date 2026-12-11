@@ -94,11 +94,15 @@ independent.
   `app={wanted: <yes|no>, kind: chat, status: pending}`.
 - **Which LLM?** A model of the project's LLM gateway, which the agent calls with its own serving
   key: never ask for an endpoint or an API key. List the models with
-  `python -c "import hopsworks; print(hopsworks.login().get_model_serving().get_llm_models())"` and
-  offer the project default model first, then the models whose `apis.chat` is true. With no usable
-  model, say who can add one: a cluster administrator publishes the gateway, a Data Owner sets the
-  project default or registers a provider in the project settings, LLM Gateway. Record
-  `inference={mode: agent, agent: {llm: <{source: DEFAULT} or {source: <source>, id: <id>}>}, status: pending}`.
+  `python -c "import hopsworks; print(hopsworks.login().get_model_serving().get_llm_models())"`.
+  When `available` is false, offer nothing. Otherwise offer the project default model first,
+  only when `default_routable` is true and its entry in `models` (same `source` and `id` as
+  `default_model`), if listed, has `apis.chat` true; then the models whose `apis.chat` is true.
+  With no usable model, say who can add one: a cluster administrator publishes the gateway, a
+  Data Owner sets the project default or registers a provider in the project settings, LLM
+  Gateway. Record the pick, `{source: DEFAULT}` or `{source: <source>, id: <id>}`, as
+  `inference.agent.llm`, leaving the rest of `inference` as it is; with no `inference` yet,
+  record `inference={mode: agent, agent: {llm: <pick>}, status: pending}`.
 
 ### Data sources
 

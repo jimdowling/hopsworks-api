@@ -894,7 +894,8 @@ def project_directory(value: Any) -> bool:
 
 def _field_problems(field: dict, value: Any, label: str) -> list[str]:
     kind = field["type"]
-    if _empty(value):
+    # An llm answer is a pick or nothing: an empty string or list is not left out, but wrong.
+    if value is None if kind == "llm" else _empty(value):
         return (
             [f"{label} is required."] if field.get("required") or kind == "slug" else []
         )
@@ -1001,6 +1002,17 @@ def llm_choices(models: dict) -> list[dict]:
     return [m for m in models.get("models") or [] if (m.get("apis") or {}).get("chat")]
 
 
+def _listed(models: dict, pick: dict) -> dict | None:
+    return next(
+        (
+            m
+            for m in models.get("models") or []
+            if (m.get("source"), m.get("id")) == (pick.get("source"), pick.get("id"))
+        ),
+        None,
+    )
+
+
 def llm_problem(pick: dict, models: dict) -> str | None:
     """Why the project cannot call the model an llm field picked, or None when it can.
 
@@ -1032,12 +1044,20 @@ def llm_problem(pick: dict, models: dict) -> str | None:
                 f"The project's default LLM, {default.get('id')}, cannot be called now: "
                 "pick another model, or have a Data Owner change the project default."
             )
+        listed = _listed(models, default)
+        if listed is not None and not (listed.get("apis") or {}).get("chat"):
+            return (
+                f"The project's default LLM, {default.get('id')}, does not serve the chat API: "
+                "pick another model, or have a Data Owner change the project default."
+            )
         return None
-    for model in models.get("models") or []:
-        if (model.get("source"), model.get("id")) == (pick["source"], pick["id"]):
-            if not (model.get("apis") or {}).get("chat"):
-                return f"The LLM {pick['id']} does not serve the chat API: pick another model."
-            return None
+    listed = _listed(models, pick)
+    if listed is not None:
+        if not (listed.get("apis") or {}).get("chat"):
+            return (
+                f"The LLM {pick['id']} does not serve the chat API: pick another model."
+            )
+        return None
     return (
         f"The LLM {pick['id']} is not one of the project's models on its LLM gateway: "
         "pick another, or have a Data Owner add a provider in the project settings, LLM Gateway."

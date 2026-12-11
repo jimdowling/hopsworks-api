@@ -72,9 +72,16 @@ function scrollDown() {
   thread.scrollTo({ top: thread.scrollHeight, behavior: "smooth" });
 }
 
+// The ingestion job links each document to its page on the UI's origin; any
+// other link, such as a javascript: one, is shown as the document's name only.
 function linkTo(source) {
+  let url = null;
+  try {
+    url = new URL(source.url, location.origin);
+  } catch {}
+  if (!url || url.origin !== location.origin) return el("span", "", source.doc_name);
   const link = el("a", "", source.doc_name);
-  link.href = new URL(source.url, location.origin).href;
+  link.href = url.href;
   link.target = "_blank";
   link.rel = "noreferrer";
   return link;
