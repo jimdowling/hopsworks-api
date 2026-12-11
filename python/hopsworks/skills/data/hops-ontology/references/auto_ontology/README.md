@@ -894,12 +894,12 @@ sed "s|<SYSTEM_DIR>|$SYSTEM_DIR|" $REF/agent.py > agent.py
    AGENT = "".join(c for c in SLUG if c.isalnum()) + "agent"
    project = hopsworks.login()
    agent = project.get_agent_serving().get_agent(AGENT)
-   status = agent.get_state().status
+   status = agent.deployment.get_state().status
    for _ in range(120):                        # ten minutes at most; it was started in step 1
        if status in ("Running", "Failed", "Stopped"):
            break
        time.sleep(5)
-       status = agent.get_state().status
+       status = agent.deployment.get_state().status
    print(agent.name, status)
    agent.create_chat_app(f"{AGENT}_chat")      # the one it has, when it has one
    chat = agent.customize_chat_app()           # starts it again from Resources/chat-apps/<agent>_chat

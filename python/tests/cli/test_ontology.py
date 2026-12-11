@@ -2191,10 +2191,12 @@ def test_the_app_phase_creates_the_app_and_starts_it_after_its_translation(
 
 def test_the_app_phase_deploys_the_chat_agent_before_the_app(monkeypatch):
     import hopsworks
+    from hopsworks_agents.eval.sdk.agent import Agent
 
     project = mock.Mock()
     serving = project.get_agent_serving.return_value
-    agent = serving.deploy_agent.return_value
+    # Held to what an agent has: a call it lacks fails here as it would in a build.
+    agent = serving.deploy_agent.return_value = mock.Mock(spec=Agent, id=7)
     agent.is_running.return_value = False
     monkeypatch.setattr(hopsworks, "login", lambda *a, **k: project)
     code = (
@@ -2252,10 +2254,15 @@ def test_the_agent_gets_its_chat_app_from_the_folder_holding_the_ontologys_page(
     ) in step
     assert "cp $REF/chat/web/ontology.css" in step
 
+    from hopsworks_agents.eval.sdk.agent import Agent
+
     project = mock.Mock()
-    agent = project.get_agent_serving.return_value.get_agent.return_value
+    agent = mock.Mock(spec=Agent, id=7)
+    project.get_agent_serving.return_value.get_agent.return_value = agent
     states = iter(["Starting", "Starting", "Running"])
-    agent.get_state.side_effect = lambda: SimpleNamespace(status=next(states))
+    agent.deployment.get_state.side_effect = lambda: SimpleNamespace(
+        status=next(states)
+    )
     agent.customize_chat_app.return_value.name = "salesontologyagent_chat"
     apps = project.get_app_api.return_value
     serving = iter([False, True, True])
