@@ -222,6 +222,26 @@ def rows(project, chunks: list, docs_dir: str, encoder) -> pd.DataFrame:
     )
 
 
+FEATURE_DESCRIPTIONS = {
+    "chunk_id": "Stable id of the chunk: document, page and paragraph offset",
+    "doc_name": "File name of the document",
+    "path": "HopsFS path of the document",
+    "url": "File-browser URL of the document's folder, relative to the UI origin",
+    "page": "1-based page of the chunk in the document",
+    "offset": "0-based paragraph of the chunk in its page",
+    "text": "The chunk's text, paragraphs of 400 to 1200 characters",
+    "embedding": "Normalized sentence embedding of the text (cosine)",
+}
+
+
+def describe(fg) -> None:
+    """Give every feature its description, once."""
+    for feature in fg.features:
+        text = FEATURE_DESCRIPTIONS.get(feature.name)
+        if text and not feature.description:
+            fg.update_feature_description(feature.name, text)
+
+
 def main() -> None:
     """Read, chunk, embed and write every document in the docs directory."""
     parser = argparse.ArgumentParser()
@@ -263,7 +283,7 @@ def main() -> None:
     fg = fs.get_or_create_feature_group(
         args.fg,
         version=args.fg_version,
-        description=f"Help desk document chunks from {args.docs}, embedded with {model.name} v{model.version}",
+        description=f"helpdesk-example: help desk document chunks from {args.docs}, embedded with {model.name} v{model.version}",
         primary_key=["chunk_id"],
         online_enabled=True,
         embedding_index=embedding_index(encoder.get_sentence_embedding_dimension()),
@@ -271,6 +291,7 @@ def main() -> None:
     )
     if chunks:
         fg.insert(rows(project, chunks, args.docs, encoder), wait=True)
+        describe(fg)
 
     # Rows of documents removed from the directory, or chunks a document lost.
     current = {c.chunk_id for c in chunks}

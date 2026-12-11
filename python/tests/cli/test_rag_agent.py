@@ -451,7 +451,8 @@ def test_the_guide_removes_only_files_the_template_ships():
     command = re.search(r"```bash\nrm -f (.*?)```", GUIDE.read_text(), re.S).group(1)
     words = command.replace("\\\n", " ").split()
     paths = [path for word in words for path in _expand(word)]
-    assert len(paths) == 13
+    assert len(paths) == 12
+    assert "benchmarks/benchmark_inference.py" not in paths
     for path in paths:
         assert (TEMPLATE / path.replace("<slug_pkg>", "slug_pkg")).is_file(), path
 
@@ -463,8 +464,10 @@ def test_the_environments_start_first_and_are_waited_on_by_their_exit_files():
     recipe = guide[guide.index("## The environments") : guide.index("## train")]
     # A search for the process finds the shell that runs the search.
     assert "pgrep" not in recipe
-    assert recipe.count('.exit") >') == 2
+    assert recipe.count('.exit"') >= 3
     assert "until [ -s" in recipe
+    # Each chain has its own certificate folder: two logins in one can read half-written files.
+    assert recipe.count("HOPSWORKS_CERT_FOLDER=$(mktemp -d)") == 2
 
 
 def test_the_build_command_waits_on_exits():
@@ -473,6 +476,93 @@ def test_the_build_command_waits_on_exits():
     ).read_text()
     assert "**Start slow work first and go on.**" in build
     assert "**Wait on an exit, never on a process search.**" in build
+
+
+# endregion
+
+
+# region The benchmark and the recommender
+
+
+def test_the_template_benchmark_measures_an_agent(monkeypatch):
+    bench = _load(TEMPLATE / "benchmarks" / "benchmark_inference.py", "template_bench")
+    requests = bench.agent_requests(50)
+    assert requests == bench.agent_requests(50)
+    assert len(requests) == 50
+    assert all(set(r[0]) == {"user_id", "query"} for r in requests)
+
+    sent = {}
+
+    def closed_loop(send, requests, **protocol):
+        sent.update(protocol, requests=len(requests))
+        return {"requests": 52, "errors": 0, "error_rate": 0.0, "p99_ms": 5600.0}
+
+    deployment = SimpleNamespace(
+        predict=lambda inputs: {}, to_dict=lambda: {"name": "a"}
+    )
+    serving = SimpleNamespace(get_deployment=lambda name: deployment)
+    project = SimpleNamespace(get_model_serving=lambda: serving)
+    monkeypatch.setitem(
+        sys.modules, "hopsworks", SimpleNamespace(login=lambda: project)
+    )
+    monkeypatch.setattr(bench, "closed_loop", closed_loop)
+    system = {
+        "inference": {"agent": {"deployment": "helpdeskagent"}},
+        "requirements": {"sla": {"agent": {"p99_ms": 8000, "throughput_qps": 2}}},
+    }
+    protocol = {
+        "offered_qps": 2,
+        "concurrency": 20,
+        "duration_s": 25,
+        "warmup_s": 5,
+        "timeout_ms": 30000,
+        "min_requests": 50,
+    }
+    result = bench.run_agent(system, protocol, {})
+    assert sent["concurrency"] == 20
+    assert sent["requests"] == 50
+    # Over the sending window: answers that take seconds do not count as lost throughput.
+    assert result["completed_qps"] == 52 / 25
+    assert result["met"] is True
+    slow = {**result, "p99_ms": 9000.0}
+    assert not bench.meets_agent(slow, system["requirements"]["sla"]["agent"])
+
+
+def test_the_agent_guide_runs_the_template_benchmark_with_enough_workers():
+    guide = GUIDE.read_text()
+    infer = guide[guide.index("## infer") : guide.index("## app")]
+    assert "benchmarks/benchmark_inference.py" in infer
+    assert "concurrency: 20" in infer
+
+
+RECOMMENDER = RAG.parent / "recommender"
+
+
+def test_the_recommender_benchmark_asks_for_customers_that_exist():
+    module = _load(RECOMMENDER / "benchmark_requests.py", "recs_benchmark_requests")
+    ids = [f"c{i}" for i in range(30)]
+    group = SimpleNamespace(
+        select=lambda columns: SimpleNamespace(read=lambda: {"customer_id": ids})
+    )
+    store = SimpleNamespace(get_feature_group=lambda name, version: group)
+    project = SimpleNamespace(get_feature_store=lambda: store)
+    requests = module.requests(project, 10)
+    assert len(requests) == 10
+    assert all(r[0]["customer_id"] in ids and r[0]["k"] == 12 for r in requests)
+    assert requests == module.requests(project, 10)
+
+
+def test_the_recommender_is_resized_before_it_is_measured():
+    guide = (RAG.parent / "recommender.md").read_text()
+    infer = guide[guide.index("## infer") : guide.index("## app")]
+    assert infer.index("scaling.min_instances = 2") < infer.index("bench-1")
+    order = guide[guide.index("## Build order") : guide.index("## data")]
+    assert "before `reqs`" in order
+    recipe = guide[guide.index("## The environments") : guide.index("## The jobs")]
+    assert "pgrep" not in recipe
+    assert recipe.index("-jobs-env --from") < recipe.index("-inference-env --from")
+    assert recipe.index("env-jobs.exit") < recipe.index("hops job deploy")
+    assert recipe.count("HOPSWORKS_CERT_FOLDER=$(mktemp -d)") == 1
 
 
 # endregion

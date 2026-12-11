@@ -16,8 +16,10 @@ phases, from the reference implementation in [rag_agent/](rag_agent/):
 
 Names come from `system.yaml`; the reference files carry the help desk
 example's (`helpdesk_doc_chunks`, `user_events`, `helpdesk_embedder`,
-`helpdeskagent`). Copy each file into the system and change only those names:
-the code is tested as it is.
+`helpdeskagent`, and `helpdesk-example` at the start of each description). Copy
+each file into the system and change only those names: the code is tested as it
+is, and it already names the system in every description and describes every
+feature.
 
 ## Build order
 
@@ -26,10 +28,10 @@ They start first, and everything that does not need them is done while they inst
 
 1. As the build starts, before the documents question: remove the template's tabular files, copy `rag_agent/requirements.txt` into the system and start both environments in the background (**The environments**).
 2. `reqs`, then `data` up to the backfill job, submitted with `--run` and no `--wait`: it takes about five minutes, most of them its materialization job.
-3. While those run: copy `ingest_docs.py`, `register_embedder.py`, `agent.py` and `app/` into the system, write their tests and the benchmark, lint, and commit.
+3. While those run: copy `ingest_docs.py`, `register_embedder.py`, `agent.py` and `app/` into the system, write their tests, lint, commit, and create and start the app (**app**).
 4. Once the backfill has finished (`hops job history <slug>-data-backfill`): count its rows, read one user online and start the live writer.
 5. Once `<slug>-jobs-env` is installed: `train`, then `features`.
-6. Once `<slug>-agent-env` is installed and `features` is met: `infer`, and the app in the same turn.
+6. Once `<slug>-agent-env` is installed and `features` is met: `infer`, then the app's smoke test.
 
 A step whose environment or job is still running goes on with the next step that does not need it.
 With nothing else left, wait as **The environments** says.
@@ -39,10 +41,10 @@ Remove them in one command before the first commit:
 
 ```bash
 rm -f src/<slug_pkg>/{training_pipeline,evaluate,charts,feature_pipeline,inference_pipeline,parity,predictor}.py \
-  tests/unit/{test_training,test_features,test_inference}.py tests/integration/test_parity.py benchmarks/benchmark_{features,inference}.py
+  tests/unit/{test_training,test_features,test_inference}.py tests/integration/test_parity.py benchmarks/benchmark_features.py
 ```
 
-The benchmark is written for the agent, as **infer** says: the template's has no agent mode.
+Keep `benchmarks/benchmark_inference.py` and `tests/unit/test_benchmark_agent.py`: the benchmark has the agent's mode, so none is written (**infer**).
 
 ## What `system.yaml` records
 
@@ -100,13 +102,15 @@ the same library versions:
 ```bash
 L=${HOPSFS_USER_HOME_DIR:-$HOME}/Logs/factory/<slug>; mkdir -p "$L"
 # The ingestion and registration jobs.
-(hops env clone <slug>-jobs-env --from torch-training-pipeline && hops env install <slug>-jobs-env -f requirements.txt; echo $? > "$L/env-jobs.exit") > "$L/env-jobs.log" 2>&1
+( export HOPSWORKS_CERT_FOLDER=$(mktemp -d); hops env clone <slug>-jobs-env --from torch-training-pipeline \
+    && hops env install <slug>-jobs-env -f requirements.txt; echo $? > "$L/env-jobs.exit" ) > "$L/env-jobs.log" 2>&1 &
 # The agent deployment.
-(hops env clone <slug>-agent-env --from torch-inference-pipeline && hops env install <slug>-agent-env -f requirements.txt; echo $? > "$L/env-agent.exit") > "$L/env-agent.log" 2>&1
+( export HOPSWORKS_CERT_FOLDER=$(mktemp -d); hops env clone <slug>-agent-env --from torch-inference-pipeline \
+    && hops env install <slug>-agent-env -f requirements.txt; echo $? > "$L/env-agent.exit" ) > "$L/env-agent.log" 2>&1 &
 ```
 
-Each line is one background command, started as the `/hops-build` rule on slow work says, both at once.
-Its `.exit` file is the only sign that an environment is ready: `0` is installed, another number failed and the log beside it says why, and no file means it is still installing.
+Two background chains at once, which together take about seven minutes, each with its own `HOPSWORKS_CERT_FOLDER`: every `hops` login rewrites the client's certificate files, so two `hops` commands in the same folder can read a half-written one.
+An environment's `.exit` file is the only sign that it is ready: `0` is installed, another number failed and the log beside it says why, and no file means it is still installing.
 `cat "$L"/env-*.exit` reads them without waiting.
 To wait with nothing else to do, block on the file, for under ten minutes a call:
 
@@ -149,6 +153,9 @@ uploading more. Record the pipeline with its job; `met` when the group has rows
 for every readable document and `find_neighbors` returns hits for a sample
 question.
 
+Schedule it as `requirements.operations.features` says: `hops job schedule <slug>-ingest-docs "0 0 2 * * ?"`.
+Check `find_neighbors` from the Terminal with the embedding of a stored chunk, read back with `fg.read()`: the Terminal has no sentence-transformers to embed a question with, and the nearest hit to a chunk's own embedding is that chunk, at distance 0.
+
 ## infer: the agent
 
 `agent.py` is a LangGraph workflow with three nodes in a fixed order: `events`
@@ -162,7 +169,8 @@ before listening, so the deployment is ready only when it can answer. torch and
 the embedder need 3 GB; the 1 GB default is OOM-killed. Deploy it as an agent:
 
 ```bash
-hops agent create src/<slug_pkg>/agent.py --name <inference.agent.deployment> --environment <slug>-agent-env --memory 3072 --llm <source>:<id>
+hops agent create src/<slug_pkg>/agent.py --name <inference.agent.deployment> --environment <slug>-agent-env --memory 3072 --framework langgraph \
+  --upload-dir Resources/<slug>/agent --description "<slug>: help desk agent over <chunks group> and <events group>" --llm <source>:<id>
 hops agent start <inference.agent.deployment>
 hops agent query <inference.agent.deployment> --data '{"instances": [{"user_id": 17, "query": "Where is my refund?"}]}'
 ```
@@ -176,10 +184,34 @@ p99 over 50 questions of the sample set against `requirements.sla.agent`.
 `met` when the query returns sources and events, and an answer when the LLM is
 configured.
 
+The benchmark is the template's `benchmarks/benchmark_inference.py`: for `inference.mode: agent` it sends sample questions for users with events at the offered rate and judges the p99, the errors and the requests completed over the sending window against `requirements.sla.agent`.
+Record its protocol, commit, and run it as the job `<slug>-benchmark`:
+
+```bash
+python set.py 'inference.benchmark={file: benchmarks/benchmark_inference.py, job: <slug>-benchmark, environment: <slug>-jobs-env, protocol: {offered_qps: <sla.agent.throughput_qps>, concurrency: 20, duration_s: 25, warmup_s: 5, timeout_ms: 30000, min_requests: 50}}'
+git commit -qam "[<slug>] infer: benchmark protocol" && python bundle.py make bench-1 --with-tests
+hops files upload runs/bench-1/bundle.tar.gz Resources/<slug>/runs/bench-1/bundle.tar.gz --overwrite
+hops job deploy <slug>-benchmark benchmarks/benchmark_inference.py --env <slug>-jobs-env --upload-dir Resources/<slug>/jobs \
+  --args "--bundle Resources/<slug>/runs/bench-1/bundle.tar.gz --record" --run --wait
+```
+
+The job fails when the SLA does not hold, and `Resources/<slug>/runs/bench-1/result.json` is the `measured` row either way.
+Twenty workers keep the offered rate while an answer takes seconds: with too few, the benchmark and not the agent caps the completed rate.
+
 ## app: the chat
 
 Copy `rag_agent/app/` to `<slug>/app/` and deploy it as **hops-app** says, in
-`python-agent-pipeline`. It is a chat: a message thread with suggested prompts, and a composer bar holding the
+`python-agent-pipeline`:
+
+```bash
+for f in app/app.py app/static/*; do hops files upload $f Resources/<slug>/$f --overwrite; done   # an upload creates its folders
+hops app create <slug>-app --path /Projects/<project>/Resources/<slug>/app/app.py --app-kind custom --entrypoint-command "python app.py" \
+  --app-port 8080 --readiness-probe-path /health --environment python-agent-pipeline --memory 2048 --description "<slug>: help desk chat over <inference.agent.deployment>"
+hops app start <slug>-app
+```
+
+The app needs no environment of the system's and reads the feature group and the deployment only when asked, so it is created and started while the environments install; `met` waits for its smoke test, after `infer`.
+It is a chat: a message thread with suggested prompts, and a composer bar holding the
 customer picker (the users with events), the question and Send (Enter sends, Shift+Enter adds a line), which posts
 `{user_id, query}` to `/api/ask`. The app calls the agent deployment and adds the answer to the thread, rendered
 from Markdown with chips for the documents it cited; selecting an answer shows its passages, each with a link to

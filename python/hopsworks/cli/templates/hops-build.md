@@ -61,8 +61,10 @@ a question you are about to ask depends on.
 - **Start slow work first and go on.** What takes minutes and needs nothing you are about to write (an environment cloned and installed, a backfill, a model download) starts as soon as its inputs exist, and the build goes on with what does not need it.
   A job is submitted with `--run` and no `--wait`, and `hops job history <job>` is its state.
   Any other command runs in the background: as a shell call your harness runs in the background and reports the exit of, where it has one, or with `nohup sh -c '<command>; echo $? > <log>.exit' > <log> 2>&1 &` and its exit file.
+  A background `hops` command gets its own certificate folder (`export HOPSWORKS_CERT_FOLDER=$(mktemp -d)` before it): every `hops` login rewrites the client's certificate files, so two at once in the same folder can read a half-written one.
 - **Wait on an exit, never on a process search.** `pgrep -f`, `pkill -f` and `ps | grep` find the shell that runs them, whose command line holds the pattern, so a loop on one never ends.
   The harness's report, the exit file (`0` is success) or the job's state says that background work is done.
+  To wait for a job with nothing else to do: `timeout 540 sh -c 'until hops job history "$0" | sed -n 3p | grep -qE "FINISHED|FAIL|KILLED"; do sleep 10; done' <job>`, then `hops job history <job>` for its state.
   Wait only when nothing else is left to do, on one of those three, and never end a turn on a wait that cannot report back.
 - **The system runs as jobs; one-off programs run where they finish first.** Every program the
   system runs again (the data, feature, training and inference pipelines, the benchmark of a
