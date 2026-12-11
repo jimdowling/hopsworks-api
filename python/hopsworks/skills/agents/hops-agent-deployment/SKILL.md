@@ -60,7 +60,7 @@ A store built in code wins over all three, so `memory=False` would not stop it r
 
 **Name the summarizer when the agent's model is not the provider's public API.**
 The default folds with the provider the code uses (`openai_agents` and `claude_agents` their own, otherwise the single one of OpenAI and Anthropic the source imports), with none for a harness in a kept session (`ctx.claude_session()`), which carries the conversation itself, and with none when the code points its client at an endpoint of its own (`base_url`, Azure, Bedrock, Vertex) or comes from git: a summary carries the conversation, and must go where the agent's own calls go.
-Then pass it, for example `memory=DeploymentMemoryConfig(summarize={"provider": "openai", "base_url": "http://vllm:8000/v1", "model": "llama-3.1-8b"})` or `{"provider": "hopsworks", "deployment": "my-llm"}` for an LLM served in the project.
+Then pass it, for example `memory=DeploymentMemoryConfig(summarize={"provider": "openai", "base_url": "http://vllm:8000/v1", "model": "llama-3.1-8b"})` or `{"provider": "hopsworks", "deployment": "my-llm"}` for an LLM served in the project, or `{"provider": "gateway"}` for an agent that answers with its model of the project's LLM gateway (`deploy_agent(llm=...)`): the summary then goes to that same model on the pod's own key.
 
 **The handler still reads it.** Write the three reads in the table: the summary in the system prompt, the history in the messages, the memory tools in the tool list.
 Memory switched on records turns; only the handler can put them in a prompt, and a store that is never read remembers nothing.

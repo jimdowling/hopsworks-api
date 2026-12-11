@@ -389,10 +389,9 @@ helpdesk-example:
     kind: chat
     name: helpdesk-example-app
     description: >-
-      A JavaScript help desk chat: pick a customer from the users with events and ask in the composer
-      bar; each answer joins the thread with chips for the documents it cited, and selecting an answer
-      shows its passages with a link to each document (page and paragraph) and the customer's recent
-      events the agent read in a side panel
+      A JavaScript help desk UI: pick a user id from the users with events, write a question and press
+      Send; it shows the agent's answer, the cited passages with a link to each document (page and
+      paragraph), and the user's recent events the agent read
     status: pending
 
 gis-example:
