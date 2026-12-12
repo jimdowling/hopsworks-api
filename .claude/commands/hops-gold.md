@@ -77,6 +77,7 @@ Late data, updates and deletes are processed as `late_data` says; with `restate:
 Create each gold feature group with `get_or_create_feature_group` (Delta, offline, `statistics_config=False` so an insert from a Python job starts no Spark statistics job, the primary key from the grain, `event_time` on facts, `partition_key` as decided, `parents=` the silver feature groups it reads, a description with every metric's formula, a description per feature).
 Write `marts/<mart>/README.md` with the tables, grain, metrics, owner and approver, as the standards say.
 Unit-test the models on sample rows (DuckDB) and run the tests.
+The Terminal has no dbt; run them, from the mart's directory, with `uv run --no-project --python 3.13 --with dbt-duckdb,pandas,pyarrow,pytest,pyyaml python -m pytest -q -p no:cacheprovider tests`.
 
 ### backfill
 

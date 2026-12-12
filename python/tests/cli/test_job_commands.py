@@ -138,6 +138,16 @@ def test_info_shows_the_job(ingest):
     assert "Every night." not in result.output
     assert "2026-01-01T00:00:00Z" in result.output
     assert "owner" in result.output
+    assert "Schedule" in result.output
+
+
+def test_info_shows_the_schedule_and_the_next_run(job_api):
+    _scheduled(job_api)
+    result = _invoke("info", "ingest")
+    assert result.exit_code == 0, result.output
+    assert "0 0 0 * * ?, next run 2026-01-02 00:00:00 UTC" in result.output
+    info = json.loads(_invoke("info", "ingest", "--json").stdout)
+    assert info["schedule"]["cronExpression"] == "0 0 0 * * ?"
 
 
 @pytest.mark.parametrize(
@@ -416,6 +426,16 @@ def test_logs_of_a_chosen_execution(executions, tmp_path):
     assert result.exit_code == 0, result.output
     older.download_logs.assert_called_once_with(path=str(tmp_path))
     latest.download_logs.assert_not_called()
+
+
+def test_logs_take_the_execution_as_the_second_argument(executions, tmp_path):
+    older, latest = executions
+    older.download_logs.return_value = ("/l/out", "/l/err")
+    result = _invoke("logs", "ingest", "3", "--dir", str(tmp_path))
+    assert result.exit_code == 0, result.output
+    older.download_logs.assert_called_once_with(path=str(tmp_path))
+    result = _invoke("logs", "ingest", "3", "--execution", "8")
+    assert result.exit_code == 2 and "Give the execution once" in result.output
 
 
 def test_logs_of_an_unknown_execution_are_refused(executions):

@@ -114,8 +114,11 @@ def job_info(ctx: click.Context, name: str) -> None:
     if job is None:
         raise click.ClickException(f"Job '{name}' not found.")
 
+    schedule = getattr(job, "job_schedule", None)
     if output.JSON_MODE:
-        output.print_json(_job_to_dict(job))
+        info = _job_to_dict(job)
+        info["schedule"] = _schedule_to_dict(schedule) if schedule else None
+        output.print_json(info)
         return
 
     rows = [
@@ -126,8 +129,16 @@ def job_info(ctx: click.Context, name: str) -> None:
         ["Created", _ts_label(getattr(job, "creation_time", None))],
         ["Description", output.first_line(getattr(job, "description", None))],
         ["Tags", output.format_mapping(output.read_tags(job))],
+        ["Schedule", _schedule_label(schedule)],
     ]
     output.print_table(["FIELD", "VALUE"], rows)
+
+
+def _schedule_label(schedule: Any) -> str:
+    if schedule is None:
+        return "-"
+    state = "" if getattr(schedule, "enabled", True) else ", disabled"
+    return f"{getattr(schedule, 'cron_expression', '?')}, next run {_utc(getattr(schedule, 'next_execution_date_time', None))}{state}"
 
 
 def _job_to_dict(job: Any) -> dict[str, Any]:
@@ -625,11 +636,12 @@ def _log_dir(path: str | None) -> str | None:
 
 @job_group.command("logs")
 @click.argument("name")
+@click.argument("execution", type=int, required=False)
 @click.option(
     "--execution",
     "execution_id",
     type=int,
-    help="Specific execution ID; defaults to the most recent.",
+    help="Specific execution ID, also given as the second argument; defaults to the most recent.",
 )
 @click.option(
     "--stdout",
@@ -655,6 +667,7 @@ def _log_dir(path: str | None) -> str | None:
 def job_logs(
     ctx: click.Context,
     name: str,
+    execution: int | None,
     execution_id: int | None,
     to_stdout: bool,
     log_dir: str | None,
@@ -670,11 +683,17 @@ def job_logs(
     Args:
         ctx: Click context.
         name: Job name.
-        execution_id: Specific execution; latest if omitted.
+        execution: Specific execution, as `hops job history` lists it; latest if omitted.
+        execution_id: The same, as an option.
         to_stdout: Print content to the terminal instead of downloading files.
         log_dir: Directory to download into instead of the working directory.
         tail: With ``--stdout``, keep only the last N lines of each stream.
     """
+    if None not in (execution, execution_id) and execution != execution_id:
+        raise click.UsageError(
+            "Give the execution once, as an argument or --execution."
+        )
+    execution_id = execution_id if execution is None else execution
     executions = _executions(_get_job(ctx, name))
     if not executions:
         raise click.ClickException(f"No executions for job '{name}'.")
