@@ -1,4 +1,4 @@
-silver:
+analytics:
   target: hopsworks
   outputs:
     hopsworks:

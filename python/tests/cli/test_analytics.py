@@ -253,12 +253,12 @@ def test_a_dbt_silver_layer_starts_with_a_runner_that_passes_its_tests(
     assert _silver(tmp_path, monkeypatch, ANSWERS, []).exit_code == 0
     layer = tmp_path / "hops-customers" / "customers-silver"
     assert _files(layer) >= {
-        "run_silver.py",
+        "run_layer.py",
         "deploy.sh",
         "dbt/dbt_project.yml",
         "dbt/profiles.yml",
         "dbt/macros/hopsworks.sql",
-        "dbt/macros/silver.sql",
+        "dbt/macros/analytics.sql",
         "tests/conftest.py",
         "tests/test_runner.py",
     }
@@ -280,15 +280,8 @@ def test_a_pyspark_silver_layer_has_no_dbt_files(tmp_path, monkeypatch):
     assert _files(layer) == {"system.yaml", "AGENTS.md", ".gitignore"}
 
 
-def test_the_silver_deploy_script_deploys_the_jobs_the_record_lists(tmp_path):
-    layer = tmp_path / "shop-silver"
-    shutil.copytree(analytics.SILVER_DBT, layer)
-    jobs = [
-        {"name": "shop-silver-hourly", "cadence": "hourly", "tables": ["a"]},
-        {"name": "shop-silver-daily", "cadence": "daily", "tables": ["b"]},
-    ]
-    (layer / "system.yaml").write_text(yaml.safe_dump({"outputs": {"jobs": jobs}}))
-    (layer / "dbt" / "target").mkdir()
+def _deploying(tmp_path, layer):
+    """The layer's deploy.sh uploading under tmp_path, with a hops that records its calls."""
     uploads = tmp_path / "resources"
     script = layer / "deploy.sh"
     text = script.read_text(encoding="utf-8")
@@ -300,14 +293,84 @@ def test_the_silver_deploy_script_deploys_the_jobs_the_record_lists(tmp_path):
     hops.chmod(0o755)
     # The script's python3 needs PyYAML, as the Terminal's has.
     (bin_dir / "python3").symlink_to(sys.executable)
-    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+    return uploads, script, {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+
+
+def test_a_gold_layer_starts_with_the_runner_and_its_first_marts_dbt_project(
+    tmp_path, monkeypatch
+):
+    _created(tmp_path, monkeypatch, "gold", GOLD_ANSWERS)
+    layer = tmp_path / "hops-sales" / "sales-gold"
+    mart = _doc(layer)["marts"][0]["slug"]
+    assert _files(layer) >= {
+        "run_layer.py",
+        "deploy.sh",
+        "tests/conftest.py",
+        "tests/test_runner.py",
+        f"marts/{mart}/dbt_project.yml",
+        f"marts/{mart}/profiles.yml",
+        f"marts/{mart}/macros/analytics.sql",
+    }
+    assert not (layer / "dbt").exists()
+    done = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-c", os.devnull, "--rootdir", "."]
+        + ["-p", "no:cacheprovider", "tests/test_runner.py"],
+        cwd=layer,
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_the_gold_deploy_script_deploys_each_marts_jobs(tmp_path):
+    layer = tmp_path / "shop-gold"
+    shutil.copytree(analytics.DBT_LAYER, layer)
+    shutil.move(layer / "dbt", layer / "marts" / "sales")
+    (layer / "marts" / "returns").mkdir()
+    marts = [
+        {
+            "slug": "sales",
+            "jobs": [{"name": "shop-gold-sales-daily", "cadence": "daily"}],
+        },
+        {
+            "slug": "returns",
+            "jobs": [{"name": "shop-gold-returns-weekly", "cadence": "weekly"}],
+        },
+    ]
+    spec = {"layer": {"kind": "gold"}, "marts": marts}
+    (layer / "system.yaml").write_text(yaml.safe_dump(spec))
+    uploads, script, env = _deploying(tmp_path, layer)
+
+    subprocess.run([str(script), "returns"], env=env, check=True)
+    calls = (tmp_path / "calls").read_text().splitlines()
+    assert [c.split()[2] for c in calls] == ["shop-gold-returns-weekly"]
+    assert "--args --mart returns --cadence weekly --code-dir" in calls[0]
+    uploaded = _files(uploads / "shop-gold")
+    assert {
+        "run_layer.py",
+        "system.yaml",
+        "marts/sales/macros/analytics.sql",
+    } <= uploaded
+
+
+def test_the_silver_deploy_script_deploys_the_jobs_the_record_lists(tmp_path):
+    layer = tmp_path / "shop-silver"
+    shutil.copytree(analytics.DBT_LAYER, layer)
+    jobs = [
+        {"name": "shop-silver-hourly", "cadence": "hourly", "tables": ["a"]},
+        {"name": "shop-silver-daily", "cadence": "daily", "tables": ["b"]},
+    ]
+    spec = {"layer": {"kind": "silver"}, "outputs": {"jobs": jobs}}
+    (layer / "system.yaml").write_text(yaml.safe_dump(spec))
+    (layer / "dbt" / "target").mkdir()
+    uploads, script, env = _deploying(tmp_path, layer)
 
     subprocess.run([str(script)], env=env, check=True)
     calls = (tmp_path / "calls").read_text().splitlines()
     assert [c.split()[2] for c in calls] == ["shop-silver-hourly", "shop-silver-daily"]
     assert f"--args --cadence hourly --code-dir {uploads}/shop-silver" in calls[0]
     uploaded = _files(uploads / "shop-silver")
-    assert {"run_silver.py", "system.yaml", "dbt/macros/silver.sql"} <= uploaded
+    assert {"run_layer.py", "system.yaml", "dbt/macros/analytics.sql"} <= uploaded
     assert not (uploads / "shop-silver" / "dbt" / "target").exists()
 
     (tmp_path / "calls").unlink()

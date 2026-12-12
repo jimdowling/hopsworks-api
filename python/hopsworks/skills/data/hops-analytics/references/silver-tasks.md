@@ -13,7 +13,7 @@ with bronze as (
 )
 ```
 
-`window_filter` is in the layer's `dbt/macros/silver.sql`: it reads `[start_time, end_time)`, the lookback included, and everything when the run has no window.
+`window_filter` is in the layer's `dbt/macros/analytics.sql`: it reads `[start_time, end_time)`, the lookback included, and everything when the run has no window.
 Its second argument names a bronze partition column that holds `YYYY-MM-DD`, for Trino to prune on.
 
 ```python

@@ -1,22 +1,26 @@
-"""A silver layer's job: build one cadence's silver tables from bronze with dbt on Trino.
+"""An analytics layer's job: build one cadence's silver tables, or a gold data mart's, with dbt on Trino.
 
-    python run_silver.py --cadence hourly|daily|weekly [--code-dir DIR]
+    python run_layer.py --cadence hourly|daily|weekly [--mart MART] [--code-dir DIR]
 
-One program for every job of the layer. system.yaml names the cadence's tables (outputs.jobs),
-their sources, keys, columns and descriptions (outputs.tables), the rejects tables
-(outputs.rejects) and the settings; the SQL is in dbt/models/silver, one ephemeral model per
-table, <table>_rejects for the rows a validation rule refused, and <table>_deletes for the keys
-to remove with deletes: propagate. A run:
+One program for every job of a silver layer, and with --mart for every job of a gold layer's
+data marts. system.yaml names the cadence's tables and their order (silver: outputs.jobs; a
+mart: its jobs), their sources, keys, columns and descriptions (outputs.tables; the mart's
+tables), the tables of rejected rows (outputs.rejects; the mart's tables of kind quarantine) and
+the settings. The SQL is in dbt/models/silver, or a mart's in marts/<mart>/models/gold: one
+ephemeral model per table, one per table of rejected rows, and for silver with deletes:
+propagate <table>_deletes, the keys to remove. A run:
 
-1. takes the window from HOPS_START_TIME and HOPS_END_TIME and reads from late_data.lookback
-   before it; without the variables it reads the whole bronze history;
-2. compares each bronze table's schema with the one recorded at design (schema_changes);
-3. runs `dbt build` over the window: the data tests gate everything below;
-4. writes the rejects, then stops when a table's rejected share is over quality.max_reject_pct,
-   before any silver table is written;
-5. upserts each silver table on its key, creating its feature group on first use.
+1. takes the window from HOPS_START_TIME and HOPS_END_TIME and reads from the job's lookback
+   before it (late_data.lookback, or the job's own `lookback`); without the variables it reads
+   the whole history;
+2. compares each source's schema with the one recorded at design (silver's schema_changes);
+3. runs `dbt build` over the window: the data tests gate everything below, unless a mart's
+   on_check_failure is warn;
+4. writes the rejected rows; a silver run then stops when a table's rejected share is over
+   quality.max_reject_pct, before any silver table is written;
+5. upserts each table on its key (and event time), creating its feature group on first use.
 
-Running a window again reads the same bronze rows and upserts the same silver rows.
+Running a window again reads the same rows and upserts the same rows.
 """
 
 from __future__ import annotations
@@ -42,10 +46,10 @@ INTERVALS = {
     "weekly": timedelta(days=7),
 }
 REJECTS_FEATURES = [
-    ("reject_key", "string", "The bronze row's key, or a hash of a row without one"),
+    ("reject_key", "string", "The source row's key, or a hash of a row without one"),
     ("reject_reason", "string", "The first validation rule the row failed"),
     ("record", "string", "The row as it was checked, a JSON object of strings"),
-    ("arrival_ts", "timestamp", "When the row arrived in bronze (UTC)"),
+    ("arrival_ts", "timestamp", "When the row arrived in its source (UTC)"),
 ]
 
 
@@ -65,9 +69,15 @@ def fmt(when: datetime) -> str:
     return when.strftime("%Y-%m-%d %H:%M:%S")
 
 
-def lookback_for(spec: dict, cadence: str) -> timedelta:
-    """late_data.lookback for a job: `interval`, 0, or a number of m, h, d or w; one value, or one per cadence."""
-    value = (spec.get("late_data") or {}).get("lookback", "0")
+def lookback_for(spec: dict, cadence: str, job: dict | None = None) -> timedelta:
+    """A job's own `lookback`, else late_data.lookback: `interval`, 0, or a number of m, h, d or w; one value, or one per cadence.
+
+    A gold mart's job with neither re-reads one interval, as a silver layer does by default.
+    """
+    default = "interval" if (spec.get("layer") or {}).get("kind") == "gold" else "0"
+    value = (job or {}).get("lookback") or (spec.get("late_data") or {}).get(
+        "lookback", default
+    )
     if isinstance(value, dict):
         value = value.get(cadence, "0")
     text = str(value or "0").strip()
@@ -93,13 +103,18 @@ def read_window(env, lookback: timedelta):
     return window, (window[0] - lookback, window[1])
 
 
-def cadence_tables(spec: dict, cadence: str) -> list[dict]:
-    """The tables a cadence's job writes, in the order outputs.jobs lists them."""
-    jobs = {j["cadence"]: j for j in spec["outputs"]["jobs"]}
+def cadence_job(holder: dict, cadence: str) -> dict:
+    """The job of a cadence in silver's outputs or a mart, which lists its tables in the order to write them."""
+    jobs = {j["cadence"]: j for j in holder.get("jobs") or []}
     if cadence not in jobs:
         raise SystemExit(f"no {cadence} job in system.yaml, which has {sorted(jobs)}")
-    tables = {t["name"]: t for t in spec["outputs"]["tables"]}
-    return [tables[name] for name in jobs[cadence]["tables"]]
+    return jobs[cadence]
+
+
+def cadence_tables(holder: dict, cadence: str) -> list[dict]:
+    """The tables a cadence's job writes, in the order its job lists them."""
+    tables = {t["name"]: t for t in holder["tables"]}
+    return [tables[name] for name in cadence_job(holder, cadence)["tables"]]
 
 
 def schema_diff(recorded: dict, actual: dict) -> tuple[list[str], list[str]]:
@@ -195,14 +210,26 @@ def dbt_args(
 
 
 def compiled(project: Path, target: Path) -> Path:
-    """Where dbt writes the compiled SQL of models/silver."""
+    """Where dbt writes the compiled SQL of the layer's models, models/silver or a mart's models/gold."""
     name = yaml.safe_load((project / "dbt_project.yml").read_text(encoding="utf-8"))
-    return target / "compiled" / name["name"] / "models" / "silver"
+    folder = "gold" if (project / "models" / "gold").is_dir() else "silver"
+    return target / "compiled" / name["name"] / "models" / folder
 
 
 def read_sql(path: Path) -> str:
     """A compiled model without its last semicolon, which Trino's driver refuses."""
     return path.read_text(encoding="utf-8").strip().rstrip(";")
+
+
+def describe(table: dict) -> str:
+    """A table's description, with each metric's formula and unit when it records them, as a gold table's carries."""
+    metrics = [
+        f"{m['name']} = {m['formula']}" + (f" ({m['unit']})" if m.get("unit") else "")
+        for m in table.get("metrics") or []
+        if m.get("name") and m.get("formula")
+    ]
+    text = table.get("description") or ""
+    return f"{text} Metrics: {'; '.join(metrics)}." if metrics else text
 
 
 def run_dir(slug: str) -> Path:
@@ -224,21 +251,35 @@ def run_dir(slug: str) -> Path:
 class Layer:
     """One run: the spec, the connections, and what the execution graph shows of the writes."""
 
-    def __init__(self, code: Path, cadence: str):
-        self.code, self.cadence = code, cadence
+    def __init__(self, code: Path, cadence: str, mart: str | None = None):
+        self.code, self.cadence, self.mart = code, cadence, mart
         self.spec = yaml.safe_load((code / "system.yaml").read_text(encoding="utf-8"))
         self.slug = self.spec["layer"]["slug"]
-        self.tables = cadence_tables(self.spec, cadence)
+        if mart is None:
+            holder = self.spec["outputs"]
+            self.dbt_dir = code / "dbt"
+            rejects = holder.get("rejects") or []
+            self.on_check_failure = "fail"
+        else:
+            marts = {m["slug"]: m for m in self.spec.get("marts") or []}
+            if mart not in marts:
+                raise SystemExit(f"no data mart {mart!r} in system.yaml, which has {sorted(marts)}")
+            holder = marts[mart]
+            self.dbt_dir = code / "marts" / mart
+            rejects = [t for t in holder["tables"] if t.get("kind") == "quarantine"]
+            requirements = holder.get("requirements") or {}
+            self.on_check_failure = requirements.get("on_check_failure") or "fail"
+        job = cadence_job(holder, cadence)
+        self.title = job.get("name") or f"{self.slug} {cadence}"
+        self.tables = [
+            t for t in cadence_tables(holder, cadence) if t.get("kind") != "quarantine"
+        ]
         names = {t["name"] for t in self.tables}
-        self.rejects = {
-            r["table"]: r
-            for r in self.spec["outputs"].get("rejects") or []
-            if r.get("table") in names
-        }
+        self.rejects = {r["table"]: r for r in rejects if r.get("table") in names}
         self.sources = {s["name"]: s for s in self.spec["sources"]}
         self.used = sorted({s for t in self.tables for s in t["sources"]})
         self.window, self.read = read_window(
-            os.environ, lookback_for(self.spec, cadence)
+            os.environ, lookback_for(self.spec, cadence, job)
         )
         self.nodes: list[dict] = []
 
@@ -267,24 +308,27 @@ class Layer:
         return self.cur.fetchall()
 
     def check_sources(self) -> None:
-        """Stop on a bronze schema the models were not written for, and log what the window holds."""
+        """Stop on a source schema the models were not written for, and log what the window holds."""
         evolve = self.spec.get("schema_changes") == "evolve"
+        apply = f"/hops-gold {self.slug} {self.mart}" if self.mart else f"/hops-silver {self.slug} apply"
         for name in self.used:
             src = self.sources[name]
             table = f"{name}_{src.get('version', 1)}"
-            actual = dict(
-                self.rows(
-                    "select column_name, data_type from information_schema.columns "
-                    f"where table_schema = '{self.schema}' and table_name = '{table}'"
+            # A source whose schema the design did not record is not checked.
+            if src.get("schema"):
+                actual = dict(
+                    self.rows(
+                        "select column_name, data_type from information_schema.columns "
+                        f"where table_schema = '{self.schema}' and table_name = '{table}'"
+                    )
                 )
-            )
-            broken, added = schema_diff(src.get("schema") or {}, actual)
-            if broken or (added and not evolve):
-                raise SystemExit(
-                    f"the schema of {name} changed ({'; '.join(broken + added)}): run /hops-silver {self.slug} apply"
-                )
-            if added:
-                log(f"{name}: {'; '.join(added)}, not in silver until an apply adds it")
+                broken, added = schema_diff(src["schema"], actual)
+                if broken or (added and not evolve):
+                    raise SystemExit(
+                        f"the schema of {name} changed ({'; '.join(broken + added)}): run {apply}"
+                    )
+                if added:
+                    log(f"{name}: {'; '.join(added)}, not read until the models use it")
             where = ""
             if self.read and src.get("arrival_column"):
                 arrival = src["arrival_column"]
@@ -349,17 +393,19 @@ class Layer:
 
         if self.window:
             log(
-                f"{self.cadence}: window [{fmt(self.window[0])}, {fmt(self.window[1])}) UTC, read from {fmt(self.read[0])}"
+                f"{self.title}: window [{fmt(self.window[0])}, {fmt(self.window[1])}) UTC, read from {fmt(self.read[0])}"
             )
         else:
-            log(f"{self.cadence}: no window, the whole bronze history")
+            log(f"{self.title}: no window, the whole history")
         self.connect()
-        scratch = Path(tempfile.mkdtemp(prefix="silver-"))
+        scratch = Path(tempfile.mkdtemp(prefix="layer-"))
         target = run_dir(self.slug)
         target.mkdir(parents=True, exist_ok=True)
         project = scratch / "dbt"
         shutil.copytree(
-            self.code / "dbt", project, ignore=shutil.ignore_patterns("target", "logs")
+            self.dbt_dir,
+            project,
+            ignore=shutil.ignore_patterns("target", "logs", "tests", "dashboards", "*.duckdb"),
         )
         models = compiled(project, target)
         self.project_name = models.parents[1].name
@@ -370,8 +416,12 @@ class Layer:
             # compile writes the SQL of ephemeral models; build runs their data tests.
             for command in ("compile", "build"):
                 done = dbt.invoke(dbt_args(command, project, target, read, select))
-                if not done.success:
-                    raise SystemExit(f"dbt {command} failed, nothing written")
+                if done.success:
+                    continue
+                if command == "build" and self.on_check_failure == "warn":
+                    log("dbt data tests failed; on_check_failure is warn, so writing anyway")
+                    continue
+                raise SystemExit(f"dbt {command} failed, nothing written")
             self.land(models)
         finally:
             self.graph(target)
@@ -379,11 +429,11 @@ class Layer:
             shutil.rmtree(scratch, ignore_errors=True)
 
     def land(self, models: Path) -> None:
-        silver, rejected, deleted = {}, {}, {}
+        written, rejected, deleted = {}, {}, {}
         for table in self.tables:
             name, started = table["name"], time.time()
             columns = [(c["name"], c["type"]) for c in table["columns"]]
-            silver[name] = fetch(self.cur, read_sql(models / f"{name}.sql"), columns)
+            written[name] = fetch(self.cur, read_sql(models / f"{name}.sql"), columns)
             if name in self.rejects:
                 sql = read_sql(models / f"{self.rejects[name]['name']}.sql")
                 kinds = [(n, t) for n, t, _ in REJECTS_FEATURES]
@@ -395,28 +445,29 @@ class Layer:
                     self.cur, read_sql(gone), [c for c in columns if c[0] in keys]
                 )
             log(
-                f"{name}: {len(silver[name])} rows, {len(rejected.get(name, []))} rejected ({time.time() - started:.1f}s)"
+                f"{name}: {len(written[name])} rows, {len(rejected.get(name, []))} rejected ({time.time() - started:.1f}s)"
             )
         for name, df in rejected.items():
             if len(df):
                 log(f"{name}: rejected for {df['reject_reason'].value_counts().to_dict()}")
             self.write(
                 {"primary_key": ["reject_key", "reject_reason"], **self.rejects[name]},
-                f"Bronze rows a validation rule of silver {name} refused, with the rule.",
+                f"Rows a check of {name} refused, with the check.",
                 REJECTS_FEATURES,
                 df,
             )
-        limit = float((self.spec.get("quality") or {}).get("max_reject_pct", 5))
-        counts = {name: (len(silver[name]), len(df)) for name, df in rejected.items()}
-        if failed := over_limit(counts, limit):
-            raise SystemExit(
-                f"too many rejected rows, no silver written: {'; '.join(failed)}"
-            )
+        if self.mart is None:
+            limit = float((self.spec.get("quality") or {}).get("max_reject_pct", 5))
+            counts = {n: (len(written[n]), len(df)) for n, df in rejected.items()}
+            if failed := over_limit(counts, limit):
+                raise SystemExit(
+                    f"too many rejected rows, no silver written: {'; '.join(failed)}"
+                )
         for table in self.tables:
             features = [(c["name"], c["type"], c["description"]) for c in table["columns"]]
             name = table["name"]
             self.write(
-                table, table["description"], features, silver[name], deleted.get(name)
+                table, describe(table), features, written[name], deleted.get(name)
             )
 
     def graph(self, target: Path) -> None:
@@ -425,7 +476,7 @@ class Layer:
             import dbt_run_graph  # in the dbt-pipeline environment
 
             dbt_run_graph.write_execution_graph(
-                target, external_nodes=self.nodes, title=f"{self.slug} · {self.cadence}"
+                target, external_nodes=self.nodes, title=self.title
             )
         except Exception as e:
             log(f"no execution graph: {e}")
@@ -434,11 +485,12 @@ class Layer:
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--cadence", required=True, choices=list(INTERVALS))
+    parser.add_argument("--mart", help="the gold data mart to build; a silver layer has none")
     parser.add_argument(
         "--code-dir",
         type=Path,
         default=Path(__file__).resolve().parent,
-        help="the directory holding dbt/ and system.yaml",
+        help="the directory holding system.yaml with dbt/ or marts/",
     )
     # A scheduled run appends the time it fired; its window is in HOPS_START_TIME and HOPS_END_TIME.
     parser.add_argument("-start_time", help=argparse.SUPPRESS)
@@ -448,8 +500,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
-    Layer(args.code_dir, args.cadence).run()
-    log(f"{args.cadence}: done")
+    layer = Layer(args.code_dir, args.cadence, args.mart)
+    layer.run()
+    log(f"{layer.title}: done")
 
 
 if __name__ == "__main__":

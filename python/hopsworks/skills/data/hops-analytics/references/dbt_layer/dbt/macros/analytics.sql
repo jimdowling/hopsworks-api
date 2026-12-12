@@ -1,4 +1,4 @@
-{# What silver models share, for Trino and for DuckDB, which the tests run them on.
+{# What a layer's models share, for Trino and for DuckDB, which the tests run them on.
    Where the two differ, add a macro here that dispatches, as `matches` does. #}
 
 {# `where` the source's arrival column is in the time to read; nothing without a window.

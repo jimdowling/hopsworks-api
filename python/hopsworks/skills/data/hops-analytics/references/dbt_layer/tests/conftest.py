@@ -1,7 +1,8 @@
-"""Runs the dbt models on DuckDB over sample bronze rows, as run_silver.py runs them on Trino.
+"""Runs the dbt models on DuckDB over sample source rows, as run_layer.py runs them on Trino.
 
 Write the rows in tests/sample.py as ROWS = {"<feature group>_<version>": [{column: value}, ...]};
-a column left out is null. The bronze tables are created from the schemas system.yaml records.
+a column left out is null. The source tables are created from the schemas system.yaml records
+under sources. A gold layer's sample.py also sets DBT = "marts/<mart>", the mart's dbt project.
 
     def test_one_row_per_click(full):
         assert full["clicks"]["click_id"].is_unique
@@ -31,7 +32,9 @@ class Models:
         self.tmp, self.db = tmp, tmp / "bronze.duckdb"
         self.project = tmp / "dbt"
         shutil.copytree(
-            LAYER / "dbt", self.project, ignore=shutil.ignore_patterns("target", "logs")
+            LAYER / getattr(sample, "DBT", "dbt"),
+            self.project,
+            ignore=shutil.ignore_patterns("target", "logs", "tests", "dashboards"),
         )
         spec = yaml.safe_load((LAYER / "system.yaml").read_text(encoding="utf-8"))
         with duckdb.connect(str(self.db)) as con:
@@ -52,10 +55,10 @@ class Models:
                     con.execute(f"insert into {table} values ({marks})", values)
 
     def dbt(self, command: str, window=None, select: str = "*") -> Path:
-        import run_silver
+        import run_layer
 
         target = self.tmp / f"target-{command}"
-        args = run_silver.dbt_args(command, self.project, target, window, select)
+        args = run_layer.dbt_args(command, self.project, target, window, select)
         done = subprocess.run(
             [sys.executable, "-m", "dbt.cli.main", *args, "--target", "test"],
             env={**os.environ, "DBT_DUCKDB_PATH": str(self.db)},
@@ -66,14 +69,14 @@ class Models:
         return target
 
     def tables(self, window=None) -> dict:
-        """Every model of models/silver by name, as a DataFrame."""
+        """Every model of models/silver, or a mart's models/gold, by name, as a DataFrame."""
         import duckdb
-        import run_silver
+        import run_layer
 
-        models = run_silver.compiled(self.project, self.dbt("compile", window))
+        models = run_layer.compiled(self.project, self.dbt("compile", window))
         with duckdb.connect(str(self.db), read_only=True) as con:
             return {
-                path.stem: con.execute(run_silver.read_sql(path)).fetch_df()
+                path.stem: con.execute(run_layer.read_sql(path)).fetch_df()
                 for path in sorted(models.glob("*.sql"))
             }
 
@@ -81,10 +84,10 @@ class Models:
 @pytest.fixture(scope="session")
 def models(tmp_path_factory) -> Models:
     """`models.tables((start, end))` for a window; `models.dbt("build")` runs the data tests."""
-    return Models(tmp_path_factory.mktemp("silver"))
+    return Models(tmp_path_factory.mktemp("layer"))
 
 
 @pytest.fixture(scope="session")
 def full(models) -> dict:
-    """The silver and rejects tables of the whole sample history."""
+    """The tables of the whole sample history."""
     return models.tables()

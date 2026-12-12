@@ -1,15 +1,16 @@
-# The silver layer's SQL: ephemeral models that run_silver.py runs on Trino and writes to the
-# silver feature groups. models/silver holds one model per table, tagged with its cadence.
-name: silver
+# The layer's SQL: ephemeral models that run_layer.py runs on Trino and writes to feature groups.
+# models/silver holds a silver layer's models, models/gold a data mart's: one per table, tagged
+# with the cadence of the job that writes it.
+name: analytics
 version: "1.0"
 config-version: 2
-profile: silver
+profile: analytics
 
 model-paths: ["models"]
 macro-paths: ["macros"]
 
 models:
-  silver:
+  analytics:
     +materialized: ephemeral
 
 vars:

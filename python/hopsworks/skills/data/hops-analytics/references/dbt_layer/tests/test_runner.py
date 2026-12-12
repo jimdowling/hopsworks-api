@@ -1,4 +1,4 @@
-"""run_silver.py without a cluster: the window, the settings, the schema check, the limit and the types."""
+"""run_layer.py without a cluster: the window, the settings, the tables of a job, the schema check, the limit and the types."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
-import run_silver as rs
+import run_layer as rs
 import yaml
 
 
@@ -49,15 +49,80 @@ def test_lookback_for_the_layer_or_per_cadence(lookback, hourly, daily):
 
 
 def test_a_job_writes_the_tables_of_its_cadence_in_the_order_listed():
-    spec = {
-        "outputs": {
-            "jobs": [{"cadence": "daily", "tables": ["b", "a"]}],
-            "tables": [{"name": "a"}, {"name": "b"}],
-        }
+    outputs = {
+        "jobs": [{"cadence": "daily", "tables": ["b", "a"]}],
+        "tables": [{"name": "a"}, {"name": "b"}],
     }
-    assert [t["name"] for t in rs.cadence_tables(spec, "daily")] == ["b", "a"]
+    assert [t["name"] for t in rs.cadence_tables(outputs, "daily")] == ["b", "a"]
     with pytest.raises(SystemExit):
-        rs.cadence_tables(spec, "hourly")
+        rs.cadence_tables(outputs, "hourly")
+
+
+def test_a_jobs_own_lookback_comes_first_and_a_mart_reads_an_interval_by_default():
+    silver = {"layer": {"kind": "silver"}, "late_data": {"lookback": "7d"}}
+    assert rs.lookback_for(silver, "daily", {"lookback": "1h"}) == timedelta(hours=1)
+    assert rs.lookback_for(silver, "daily", {}) == timedelta(days=7)
+    assert rs.lookback_for({"layer": {"kind": "silver"}}, "daily") == timedelta(0)
+    assert rs.lookback_for({"layer": {"kind": "gold"}}, "daily") == timedelta(days=1)
+
+
+GOLD = {
+    "layer": {"kind": "gold", "slug": "shop-gold"},
+    "sources": [{"name": "orders", "version": 2}],
+    "marts": [
+        {
+            "slug": "sales",
+            "requirements": {"on_check_failure": "quarantine"},
+            "jobs": [
+                {
+                    "name": "shop-gold-sales-daily",
+                    "cadence": "daily",
+                    "lookback": "2d",
+                    "tables": ["dim_date", "fct_sales", "fct_sales_quarantine"],
+                }
+            ],
+            "tables": [
+                {"name": "dim_date", "kind": "dimension", "sources": []},
+                {"name": "fct_sales", "kind": "fact", "sources": ["orders"]},
+                {
+                    "name": "fct_sales_quarantine",
+                    "kind": "quarantine",
+                    "table": "fct_sales",
+                    "sources": ["orders"],
+                },
+            ],
+        }
+    ],
+}
+
+
+def test_a_mart_runs_its_jobs_tables_with_its_quarantine_and_check_failure(tmp_path, monkeypatch):
+    (tmp_path / "system.yaml").write_text(yaml.safe_dump(GOLD))
+    monkeypatch.setenv("HOPS_START_TIME", "2026-12-12T00:00:00Z")
+    monkeypatch.setenv("HOPS_END_TIME", "2026-12-13T00:00:00Z")
+    layer = rs.Layer(tmp_path, "daily", "sales")
+    assert [t["name"] for t in layer.tables] == ["dim_date", "fct_sales"]
+    assert layer.rejects["fct_sales"]["name"] == "fct_sales_quarantine"
+    assert layer.on_check_failure == "quarantine" and layer.used == ["orders"]
+    assert layer.dbt_dir == tmp_path / "marts" / "sales"
+    assert layer.read[0] == datetime(2026, 12, 10)
+    assert layer.title == "shop-gold-sales-daily"
+    with pytest.raises(SystemExit):
+        rs.Layer(tmp_path, "daily", "returns")
+
+
+def test_a_tables_metrics_are_in_its_description():
+    table = {
+        "description": "One row per sale.",
+        "metrics": [
+            {"name": "revenue", "formula": "sum(amount)", "unit": "EUR"},
+            {"name": "orders", "formula": "count(distinct order_id)"},
+        ],
+    }
+    assert rs.describe(table) == (
+        "One row per sale. Metrics: revenue = sum(amount) (EUR); orders = count(distinct order_id)."
+    )
+    assert rs.describe({"description": "Plain."}) == "Plain."
 
 
 def test_schema_changes_that_break_the_models_and_that_do_not():

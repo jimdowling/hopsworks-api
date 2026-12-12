@@ -51,8 +51,8 @@ REFERENCES = (
     / "references"
 )
 TEMPLATE = REFERENCES / "silver_template"
-# The job runner, dbt project and test harness of a silver layer built with dbt.
-SILVER_DBT = REFERENCES / "silver_dbt"
+# The job runner, dbt project and test harness of a silver layer built with dbt, and of a gold layer's marts.
+DBT_LAYER = REFERENCES / "dbt_layer"
 GOLD_TEMPLATE = REFERENCES / "gold_template"
 BRONZE_TEMPLATE = REFERENCES / "bronze_template"
 SEMANTIC_TEMPLATE = REFERENCES / "semantic_template"
@@ -332,8 +332,13 @@ def _layer_repo(repo: Path, answers: dict) -> dict:
     return record
 
 
-def _layer_files(template: Path, reference: Path | None) -> dict[Path, Path]:
-    """The files of a new layer by their path in it: the template's, and those of the reference layer if any."""
+def _layer_files(
+    template: Path, reference: Path | None, moved: dict[str, str] | None = None
+) -> dict[Path, Path]:
+    """The files of a new layer by their path in it: the template's, and those of the reference layer if any.
+
+    `moved` puts a top directory of the reference elsewhere in the layer, such as `dbt` in `marts/<mart>`.
+    """
     files = {}
     for item in template.iterdir():
         if item.name == "system.yaml":
@@ -350,6 +355,9 @@ def _layer_files(template: Path, reference: Path | None) -> dict[Path, Path]:
     for item in reference.rglob("*"):
         relative = item.relative_to(reference)
         if item.is_file() and ignored.isdisjoint(relative.parts):
+            top = relative.parts[0]
+            if moved and top in moved:
+                relative = Path(moved[top], *relative.parts[1:])
             files[relative] = item
     return files
 
@@ -394,6 +402,7 @@ def _copy_template(
     template: Path,
     reference: Path | None = None,
     rendered: dict[Path, bytes] | None = None,
+    moved: dict[str, str] | None = None,
 ) -> tuple[Path, dict]:
     """Install the generated files, reusing identical files left by an interrupted build."""
     import yaml
@@ -403,7 +412,7 @@ def _copy_template(
     if target.is_symlink() or spec.is_symlink() or spec.exists():
         raise click.ClickException(f"{target} already holds a system.yaml or is a link")
     prepared = {}
-    for relative, source in _layer_files(template, reference).items():
+    for relative, source in _layer_files(template, reference, moved).items():
         _check_parents(target, relative)
         dest = target / relative
         if rendered and relative in rendered:
@@ -469,7 +478,7 @@ def _create(cwd: Path, answers: dict) -> Path:
         repo,
         answers["slug"],
         TEMPLATE,
-        reference=SILVER_DBT if engine == "dbt_trino" else None,
+        reference=DBT_LAYER if engine == "dbt_trino" else None,
     )
     doc["layer"]["repo"] = _layer_repo(repo, answers)
     _trust_new(repo, answers, fresh)
@@ -581,7 +590,15 @@ def _create_gold(cwd: Path, answers: dict) -> Path:
     """Copy the gold template into ``cwd/<slug>`` and write the answers, with the first data mart, into its system.yaml."""
     repo = _repo_dir(cwd, answers, "gold")
     fresh = not repo.exists()
-    target, doc = _copy_template(repo, answers["slug"], GOLD_TEMPLATE)
+    mart = _mart(answers["mart"])
+    # The first mart's dbt project starts from the runner's; a mart added later copies it.
+    target, doc = _copy_template(
+        repo,
+        answers["slug"],
+        GOLD_TEMPLATE,
+        DBT_LAYER,
+        moved={"dbt": f"marts/{mart['slug']}"},
+    )
     doc["layer"]["repo"] = _layer_repo(repo, answers)
     _trust_new(repo, answers, fresh)
     doc["layer"].update(
@@ -597,7 +614,7 @@ def _create_gold(cwd: Path, answers: dict) -> Path:
     ]
     standards = answers.get("standards") or {}
     doc["standards"] = {k: standards.get(k) or v for k, v in DEFAULT_STANDARDS.items()}
-    doc["marts"] = [_mart(answers["mart"])]
+    doc["marts"] = [mart]
     _write(target, doc)
     return target
 
