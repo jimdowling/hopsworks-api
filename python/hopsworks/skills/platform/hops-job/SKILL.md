@@ -172,7 +172,8 @@ hops job backfill telco-churn-features --start-time 2025-01-01 --end-time 2026-0
 
 `--start-time` is not the first run: that is the first time the cron fires after
 it, for the interval that ends then (hourly from 09:00 first runs at 10:00, for
-09:00 to 10:00). `hops job schedule` prints it.
+09:00 to 10:00). `hops job schedule` prints the next run; with `--catchup` and a start
+in the past it starts the first missed window at once and prints the next missed one.
 
 `--catchup` with `--max-catchup-runs` replays fires missed during an outage
 instead of skipping them; `--max-active-runs 1` (the default) keeps a slow run

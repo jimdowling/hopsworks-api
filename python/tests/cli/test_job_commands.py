@@ -503,17 +503,26 @@ def test_schedule_in_json_mode_prints_the_stored_schedule(ingest):
     assert stored["maxCatchupRuns"] == 3
 
 
-def test_schedule_says_when_the_job_first_runs(ingest):
+@pytest.mark.parametrize(
+    ("next_ms", "shown"),
+    [
+        (
+            NEW_YEAR_MS + 3600 * 1000,
+            "Next run: 2026-01-01 01:00:00 UTC, catching up on missed runs",
+        ),
+        (4102444800000, "Next run: 2100-01-01 00:00:00 UTC\n"),
+    ],
+    ids=["catching-up", "future"],
+)
+def test_schedule_says_when_the_job_runs_next(ingest, next_ms, shown):
     ingest._job_api._schedule_job.side_effect = lambda name, body: (
-        JobSchedule.from_response_json(
-            {**body, "nextExecutionDateTime": NEW_YEAR_MS + 3600 * 1000}
-        )
+        JobSchedule.from_response_json({**body, "nextExecutionDateTime": next_ms})
     )
     result = _invoke(
         "schedule", "ingest", "@hourly", "--start-time", "2026-01-01T00:00:00"
     )
     assert result.exit_code == 0, result.output
-    assert "First run: 2026-01-01 01:00:00 UTC" in result.output
+    assert shown in result.output
 
 
 def test_schedule_reports_a_failure(ingest):

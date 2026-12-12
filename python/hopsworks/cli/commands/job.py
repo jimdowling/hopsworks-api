@@ -12,16 +12,12 @@ import json
 import os
 import shutil
 import tempfile
-from datetime import timezone
-from typing import TYPE_CHECKING, Any
+from datetime import datetime, timezone
+from typing import Any
 
 import click
 from hopsworks.cli import output, session
 from hopsworks.cli.commands.agent import _llm_pick
-
-
-if TYPE_CHECKING:
-    from datetime import datetime
 
 
 def _user_label(value: Any) -> str:
@@ -138,7 +134,16 @@ def _schedule_label(schedule: Any) -> str:
     if schedule is None:
         return "-"
     state = "" if getattr(schedule, "enabled", True) else ", disabled"
-    return f"{getattr(schedule, 'cron_expression', '?')}, next run {_utc(getattr(schedule, 'next_execution_date_time', None))}{state}"
+    return f"{getattr(schedule, 'cron_expression', '?')}, next run {_next_run(schedule)}{state}"
+
+
+def _next_run(schedule: Any) -> str:
+    """The schedule's next fire, which with catch-up can be in the past: a missed window not replayed yet."""
+    when = getattr(schedule, "next_execution_date_time", None)
+    if when is None:
+        return "-"
+    behind = when.tzinfo is not None and when < datetime.now(timezone.utc)
+    return f"{_utc(when)}{', catching up on missed runs' if behind else ''}"
 
 
 def _job_to_dict(job: Any) -> dict[str, Any]:
@@ -898,7 +903,7 @@ def job_schedule(
         raise click.ClickException(f"Schedule failed: {exc}") from exc
     output.success("✓ Scheduled %s (%s)", name, cron)
     if schedule is not None and schedule.next_execution_date_time:
-        output.info("First run: %s", _utc(schedule.next_execution_date_time))
+        output.info("Next run: %s", _next_run(schedule))
     if output.JSON_MODE:
         output.print_json(_schedule_to_dict(schedule))
 
