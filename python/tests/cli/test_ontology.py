@@ -2848,12 +2848,27 @@ def test_the_example_answers_follow_from_the_data(wwi):
 # region What a build on a cluster found
 
 
+def test_the_readme_keeps_the_apps_data_out_of_the_repository():
+    readme = (REF / "README.md").read_text(encoding="utf-8")
+    before = readme[
+        readme.index("\n## Before the first phase\n") : readme.index(
+            "\n## system.yaml\n"
+        )
+    ]
+    # The graph, members' answers and the agent's key live beside the code.
+    line = next(
+        row for row in before.splitlines() if ".gitignore" in row and "for d in" in row
+    )
+    for directory in ("relate/", "chats/", "analytics/", "dashboard/", "agent/"):
+        assert f" {directory}" in line
+
+
 def test_the_readme_builds_on_a_cluster_that_mints_no_proxy_token():
     readme = (REF / "README.md").read_text(encoding="utf-8")
     app = readme[readme.index("\n## app\n") : readme.index("\n## sources\n")]
     # The app serves without a token; only the `hops ontology` commands need one.
     assert "`hopsable_proxy_enabled`" in app
-    assert "record `proxy_tokens: off` in the `app` block and go on" in app
+    assert "record `proxy_tokens: disabled` in the `app` block and go on" in app
     assert "set `app` `unmet`" not in app
     assert "kubectl port-forward" in app
     compile_phase = readme[
@@ -2864,7 +2879,7 @@ def test_the_readme_builds_on_a_cluster_that_mints_no_proxy_token():
     verify = readme[readme.index("\n## verify\n") :]
     assert "ask each of these questions through the chat agent instead" in verify
     assert '`metadata["ontology"]`' in verify and "`reply.citations`" in verify
-    assert "left out with `proxy_tokens: off`" in verify
+    assert "left out with `proxy_tokens: disabled`" in verify
 
 
 def test_the_readme_accepts_a_later_build_of_the_same_files():
