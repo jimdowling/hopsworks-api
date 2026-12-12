@@ -63,7 +63,7 @@ Record each in `outputs.tables` (`name`, `version`, `cadence`, `primary_key`, `e
 ### semantic
 
 With a `semantic_project`: the metrics are defined in its `path`, a dbt project in this directory, over the fact tables the generator writes, never over the raw bronze tables, which hold duplicate deliveries and every version of a row.
-Unless `hops fg list` shows `time_spine_day`, write it with `hops semantic time-spine create --start <semantic_project.time_spine.start> --end <semantic_project.time_spine.end>`.
+For each grain in `semantic_project.time_spine.grains` (`day` when it names none), unless `hops fg list` shows `time_spine_<grain>`, write it with `hops semantic time-spine create --start <semantic_project.time_spine.start> --end <semantic_project.time_spine.end> --grain <grain>`; `dbt/models/time_spine.yml` declares each.
 Register it, `hops semantic create <name> --path "$(pwd)/<semantic_project.path>"`, then `hops semantic compile <name> --wait`; an `INVALID` build lists each issue at its file and line: fix the definitions, record why in `decisions`, and compile again.
 Then `hops semantic test <name>`, which runs every metric once on Trino and exits 1 on any failure.
 For each metric in `reconcile`, query its total over all time (`hops semantic query <name> --metrics <metric> -o json`) and run its SQL on Trino (`hops trino query --catalog delta --schema <project>_featurestore "<sql>"`, the project name lowercased); the two must be equal, to the cent for money.

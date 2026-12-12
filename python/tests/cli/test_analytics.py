@@ -1120,7 +1120,11 @@ def test_bronze_records_the_metrics_and_the_dashboard_its_generator_has(
     assert doc["semantic_project"] == {
         "name": "clickstream_bronze",
         "path": "dbt",
-        "time_spine": {"start": "2020-01-01", "end": "2030-12-31"},
+        "time_spine": {
+            "start": "2020-01-01",
+            "end": "2030-12-31",
+            "grains": ["day", "hour"],
+        },
     }
     assert doc["dashboard"] == {"program": "clickstream_dashboard.py"}
     assert set(doc["reconcile"]) >= {"revenue", "sessions"}

@@ -25,7 +25,7 @@ cadences:
     tables: [clickstream_customers, clickstream_products, clickstream_orders, clickstream_fct_order_lines]
 semantic:
   path: dbt               # the dbt project, in the layer's directory
-  time_spine: {start: "2020-01-01", end: "2030-12-31"}
+  time_spine: {start: "2020-01-01", end: "2030-12-31", grains: [day, hour]}
 dashboard:
   program: clickstream_dashboard.py
 # Metrics whose totals the verify phase compares with SQL over the bronze tables, which must agree
