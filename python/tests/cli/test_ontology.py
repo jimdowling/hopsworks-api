@@ -2880,6 +2880,9 @@ def test_the_readme_builds_on_a_cluster_that_mints_no_proxy_token():
     assert "ask each of these questions through the chat agent instead" in verify
     assert '`metadata["ontology"]`' in verify and "`reply.citations`" in verify
     assert "left out with `proxy_tokens: disabled`" in verify
+    # A drafted metric asked for again is drafted twice.
+    assert "Never ask again a question that drafted a metric" in verify
+    assert "send only the follow-up, in its conversation" in verify
 
 
 def test_the_readme_accepts_a_later_build_of_the_same_files():

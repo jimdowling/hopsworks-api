@@ -1262,7 +1262,9 @@ With `proxy_tokens: disabled` in the `app` block, `hops ontology ask` is refused
 The reply's `metadata["ontology"]` then holds what the record needs, the `kind`, the `metrics`, the `sql` and the `rows` of its semantic query, and a drafted metric's name as `draft` with `state` `pending_confirmation`; the answer is `reply.text` up to its last line, the link to the kept answer; and the documents' question passes when `reply.citations` holds a passage, whose `title` is one of the system's documents.
 Take the term to ask about from what the documents run reported, since `hops ontology documents items` is refused too.
 
-Then ask the first question again through the chat agent, as the app's **Chat** page does, and a follow-up in the same conversation:
+Then ask again through the chat agent, as the app's **Chat** page does, the first of these questions whose answer ran a query (its kind is `metric_query` or `listing`), and a follow-up in the same conversation.
+Never ask again a question that drafted a metric, which would draft it a second time under another name.
+With `proxy_tokens: disabled` that question was already asked through the agent: send only the follow-up, in its conversation.
 
 ```python
 import os
@@ -1274,7 +1276,7 @@ SLUG = "<slug>"
 AGENT = "".join(c for c in SLUG if c.isalnum()) + "agent"
 member = pathlib.Path(os.environ["HOPSFS_USER_HOME_DIR"]).name   # the agent answers for a member of the project
 agent = hopsworks.login().get_agent_serving().get_agent(AGENT)
-first = agent.chat("<the first question>", subject=member, timeout=300)
+first = agent.chat("<the first question that ran a query>", subject=member, timeout=300)
 print(first.text)
 again = agent.chat("Show that as a table", conversation_id=first.conversation_id, subject=member, timeout=300)
 print(again.text)
