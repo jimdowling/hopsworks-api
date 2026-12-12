@@ -239,6 +239,19 @@ def test_silver_records_the_settings_with_their_defaults(tmp_path, monkeypatch):
     assert doc["schedule"]["catchup"] is True
 
 
+def test_silver_settings_not_answered_are_the_factory_forms_defaults(
+    tmp_path, monkeypatch
+):
+    assert _silver(tmp_path, monkeypatch, ANSWERS, []).exit_code == 0
+    written = tmp_path / "hops-customers" / "customers-silver" / "system.yaml"
+    doc = yaml.safe_load(written.read_text(encoding="utf-8"))
+    template = yaml.safe_load(
+        (analytics.TEMPLATE / "system.yaml").read_text(encoding="utf-8")
+    )
+    assert doc["history"] == template["history"] == "full"
+    assert doc["late_data"] == template["late_data"] == {"lookback": "interval"}
+
+
 @pytest.mark.parametrize(
     ("change", "problem"),
     [

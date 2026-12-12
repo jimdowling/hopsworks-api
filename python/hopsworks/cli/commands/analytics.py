@@ -80,7 +80,9 @@ CADENCES = {
 HISTORY = ("latest", "full")
 DELETES = ("ignore", "propagate")
 SCHEMA_CHANGES = ("fail", "evolve")
-LOOKBACKS = ("0", "1d", "7d")
+# `interval`: one refresh of the job's own cadence. Bronze jobs fire on the same clock
+# as silver ones, so with "0" a run can read a window bronze is still writing.
+LOOKBACKS = ("interval", "0", "1d", "7d")
 # Stale after a missed run plus slack; replayed windows after an outage are
 # capped at about two weeks of runs.
 FRESHNESS_HOURS = {"hourly": 2, "daily": 26, "weekly": 170}
@@ -483,10 +485,10 @@ def _create(cwd: Path, answers: dict) -> Path:
     doc["extra_tasks"] = answers.get("extra_tasks", "")
     doc["engine"] = answers.get("engine", "dbt_trino")
     doc["schedule"] = {"cadence": cadence, "catchup": True, "cadences": {}}
-    doc["history"] = answers.get("history", "latest")
+    doc["history"] = answers.get("history", "full")
     doc["deletes"] = answers.get("deletes", "ignore")
     doc["schema_changes"] = answers.get("schema_changes", "fail")
-    doc["late_data"] = {"lookback": answers.get("lookback", "0")}
+    doc["late_data"] = {"lookback": answers.get("lookback", "interval")}
     doc["quality"] = {
         "max_reject_pct": answers.get("max_reject_pct", 5),
         "alert_on_failure": bool(answers.get("alert_on_failure", True)),
