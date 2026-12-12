@@ -437,7 +437,14 @@ def job_deploy(
         output.print_json({"id": job.id, "name": job.name})
 
 
-_DT_FORMATS = ["%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M:%S%z", "%Y-%m-%d"]
+# With or without fractions of a second, as `date -u +%FT%T.%3NZ` prints them.
+_DT_FORMATS = [
+    "%Y-%m-%dT%H:%M:%S",
+    "%Y-%m-%dT%H:%M:%S%z",
+    "%Y-%m-%dT%H:%M:%S.%f",
+    "%Y-%m-%dT%H:%M:%S.%f%z",
+    "%Y-%m-%d",
+]
 
 
 class _UtcDateTime(click.DateTime):
@@ -765,6 +772,11 @@ def job_history(ctx: click.Context, name: str) -> None:
         for e in executions
     ]
     output.print_table(["ID", "STATE", "FINAL", "SUBMITTED", "DURATION_S"], rows)
+
+
+# Names agents guess for the history, as `hops trino sql` is for `hops trino query`.
+job_group.add_command(job_history, name="executions")
+job_group.add_command(job_history, name="status")
 
 
 def _duration_s(execution: Any) -> int | str:

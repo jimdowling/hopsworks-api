@@ -66,7 +66,7 @@ No silver table takes the name of an existing feature group (check `hops fg list
 With `validate`, a `<table>_rejects` feature group per table.
 Decide each table's partitioning with **hops-partitioning**: run its `partition_advisor.py` on the bronze tables' files under `/hopsfs/featurestore/<project>_featurestore.db/<fg>_<version>` with the arrival column, and record the decision, column and evidence in `partitioning` (per table when they differ).
 Record each bronze table's schema (column names and types) under its source, for the schema-change check.
-Give each silver table the cadence of its most frequently updated source (`sources[].cadence`; hourly before daily before weekly), and group the tables into one job per cadence: `<slug>-silver-<cadence>`, environment `dbt-pipeline` (or a PySpark job), cron and catch-up limit from `schedule.cadences.<cadence>`; record `outputs.tables[].cadence` and `outputs.jobs` (`{name, cadence, cron, tables}`). Ask when a table's sources span cadences and the user may want it slower.
+Give each silver table the cadence of its most frequently updated source (`sources[].cadence`; hourly before daily before weekly), and group the tables into one job per cadence: `<slug>-<cadence>`, environment `dbt-pipeline` (or a PySpark job), cron and catch-up limit from `schedule.cadences.<cadence>`; record `outputs.tables[].cadence` and `outputs.jobs` (`{name, cadence, cron, tables}`). Ask when a table's sources span cadences and the user may want it slower.
 Write it all to `outputs` (versions 1) before any code, and show the design as a short table; ask only what is unclear.
 
 ### code
@@ -80,26 +80,27 @@ For `pyspark`, write `silver.py` reading each source with `fg.read()` and insert
 Every silver feature group is created with `get_or_create_feature_group` (Delta, offline, `statistics_config=False` so an insert from a Python job starts no Spark statistics job, primary key as designed, `event_time` only with `history: full`, `partition_key` as decided, `parents=` the bronze feature groups it reads, a description, a description per feature) in the program, so the first run creates it.
 Implement the settings (hops-analytics, The layer's settings): the read window starts `late_data.lookback` before `HOPS_START_TIME` (`interval` is the job's own cadence: 1 hour, 1 day or 7 days); the bronze schemas are checked against the recorded ones first (`schema_changes`); rejected rows are counted and the run fails above `quality.max_reject_pct` before silver is written; deletes are propagated when `deletes: propagate`.
 The program logs its window, the rows read, written and rejected per table, and each check's result.
+A table aggregated from the events of the window, such as sessions from clicks, is read from the lookback too, which holds the start of an entity the run before already wrote: write only the entities that start at least their longest duration after the read start (`var('start_time')`), so a run never writes one from part of its events.
 Write unit tests in `tests/` for every task, and run them: for dbt, sample rows in `tests/sample.py` and tests of the tables that `conftest.py`'s `full` and `models` fixtures build from them on DuckDB; for PySpark, pandas or local Spark.
 The Terminal has no dbt; run them, from the layer's directory, with `uv run --no-project --python 3.13 --with dbt-duckdb,pandas,pyarrow,pytest,pyyaml python -m pytest -q -p no:cacheprovider tests`.
 
 ### backfill
 
-Deploy one job per cadence (`bash deploy.sh` for dbt: it uploads the program, `dbt/` and `system.yaml` and deploys the jobs in `outputs.jobs`), run each once without a window, slowest cadence first (`hops job run <slug>-silver-<cadence> --wait`; before it is scheduled the run gets no window), and check each silver table: row count against its sources, no duplicate primary key (and `event_time` with `history: full`), no nulls in key columns, the rejects counted, and its parents (`hops fg lineage <name>`).
+Deploy one job per cadence (`bash deploy.sh` for dbt: it uploads the program, `dbt/` and `system.yaml` and deploys the jobs in `outputs.jobs`), run each once without a window, slowest cadence first (`hops job run <slug>-<cadence> --wait`; before it is scheduled the run gets no window), and check each silver table: row count against its sources, no duplicate primary key (and `event_time` with `history: full`), no nulls in key columns, the rejects counted, and its parents (`hops fg lineage <name>`).
 Fix and rerun until the checks pass; record the counts in `outputs`.
 
 ### schedule
 
-Schedule each job with catch-up (`hops job schedule <slug>-silver-<cadence> "<schedule.cadences.<cadence>.cron>" --start-time <when the backfill started> --catchup --max-catchup-runs <its max_catchup_runs>`), so the windows continue from the backfill and missed ones are replayed.
+Schedule each job with catch-up (`hops job schedule <slug>-<cadence> "<schedule.cadences.<cadence>.cron>" --start-time <when the backfill started> --catchup --max-catchup-runs <its max_catchup_runs>`), so the windows continue from the backfill and missed ones are replayed.
 The start time is the time that job's backfill run started, not rounded: the first run is the first time the cron fires after it, for the cron interval that ends then, so rows that arrived during the backfill are in it.
 The command prints the next run, which with a start in the past is a missed window being replayed; record the first window, in `outputs.jobs`.
-With `quality.alert_on_failure`, create a failure alert on each job (`hops alert job create <slug>-silver-<cadence> --receiver <receiver> --status failed --severity critical`; `hops alert receiver list` for the receiver, asking which one when there are several, and recording it).
+With `quality.alert_on_failure`, create a failure alert on each job (`hops alert job create <slug>-<cadence> --receiver <receiver> --status failed --severity critical`; `hops alert receiver list` for the receiver, asking which one when there are several, and recording it).
 Tag every silver and rejects feature group `analytics_table` with `{"layer": "silver", "lifecycle": "<layer.lifecycle>"}` (`hops fg add-tag <name> analytics_table --value '...'`).
 
 ### verify
 
-For each job, run one window of its cadence (`hops job run <slug>-silver-<cadence> --start-time <t0> --end-time <t1> --wait`) over a stretch of bronze arrivals, check that only that window's rows were read (the job's log states its window and row counts), that a second run of the same window leaves every silver table unchanged, and that the tags are set.
-Jobs of different cadences write different tables, so run them at the same time, in the background.
+For each job, run one window of its cadence (`hops job run <slug>-<cadence> --start-time <t0> --end-time <t1> --wait`) over a stretch of bronze arrivals, check that only that window's rows were read (the job's log states its window and row counts), that a second run of the same window leaves every silver table unchanged, and that the tags are set.
+Jobs of different cadences write different tables, so run them at the same time in one shell, each in the background with its own log, and `wait` for both: `hops job run <hourly job> ... --wait > hourly.log 2>&1 & hops job run <daily job> ... --wait > daily.log 2>&1 & wait`. Never poll for them with `pgrep -f`, whose pattern matches the polling shell itself.
 `select count(*), to_hex(checksum(row(<columns>))) from <table>` is the same before and after a run that changed nothing.
 Run `hops factory system status <slug>` and fix anything it flags.
 **Semantic layer.**

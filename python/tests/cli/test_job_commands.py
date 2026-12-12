@@ -6,6 +6,7 @@ Jobs and executions are real SDK objects whose HTTP-backed methods are patched; 
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from unittest import mock
 
 import pytest
@@ -348,6 +349,30 @@ def test_run_end_time_needs_a_start_time(ingest):
     assert result.exit_code == 2
     assert "--end-time requires --start-time." in result.output
     ingest.run.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("given", "instant"),
+    [
+        ("2026-12-12T11:53:55.137Z", datetime(2026, 12, 12, 11, 53, 55, 137000)),
+        ("2026-12-12T11:53:55.137", datetime(2026, 12, 12, 11, 53, 55, 137000)),
+        ("2026-12-12T11:53:55+00:00", datetime(2026, 12, 12, 11, 53, 55)),
+    ],
+    ids=["fraction-z", "fraction", "offset"],
+)
+def test_run_takes_a_time_with_or_without_fractions_of_a_second(ingest, given, instant):
+    ingest.run = mock.Mock(return_value=mock.Mock(id=4))
+    result = _invoke("run", "ingest", "--start-time", given)
+    assert result.exit_code == 0, result.output
+    sent = ingest.run.call_args.kwargs["start_time"]
+    assert sent == instant.replace(tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize("verb", ["history", "executions", "status"])
+def test_the_history_answers_to_the_names_agents_try(executions, verb):
+    result = _invoke(verb, "ingest")
+    assert result.exit_code == 0, result.output
+    assert "DURATION_S" in result.output
 
 
 def test_run_reports_a_failure(ingest):
