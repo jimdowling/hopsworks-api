@@ -250,6 +250,36 @@ def test_deploy_reports_a_failing_create(job_api):
     assert "Could not deploy job: bad config" in result.output
 
 
+def test_deploy_describes_the_job_and_gives_it_a_model_of_the_llm_gateway(job_api):
+    job_api.create_job.return_value = _job()
+
+    result = _invoke(
+        "deploy",
+        "ingest",
+        "Resources/ingest.py",
+        "--description",
+        "churn: nightly ingest",
+        "--llm",
+        "EXTERNAL:openai/gpt-5.4",
+    )
+
+    assert result.exit_code == 0, result.output
+    config = job_api.create_job.call_args.kwargs["config"]
+    assert config["description"] == "churn: nightly ingest"
+    assert config["llm"] == {"source": "EXTERNAL", "id": "openai/gpt-5.4"}
+
+
+@pytest.mark.parametrize("llm", [(), ("--llm", "default")])
+def test_deploy_without_a_pick_follows_the_project_default(job_api, llm):
+    job_api.create_job.return_value = _job()
+
+    result = _invoke("deploy", "ingest", "Resources/ingest.py", *llm)
+
+    assert result.exit_code == 0, result.output
+    config = job_api.create_job.call_args.kwargs["config"]
+    assert "llm" not in config and "description" not in config
+
+
 def test_deploy_schedules_a_cron_shorthand_as_quartz(job_api):
     job = _job()
     job._job_api._schedule_job.return_value = JobSchedule(
@@ -583,6 +613,23 @@ def test_describe_saves_the_new_description(ingest):
     assert ingest.description == "Nightly ingest."
     assert ingest.config["description"] == "Nightly ingest."
     ingest.save.assert_called_once_with()
+
+
+def test_describe_takes_the_description_after_the_name(ingest):
+    result = _invoke("describe", "ingest", "Nightly ingest.")
+
+    assert result.exit_code == 0, result.output
+    assert ingest.description == "Nightly ingest."
+    ingest.save.assert_called_once_with()
+
+
+@pytest.mark.parametrize("given", [(), ("One.", "--description", "Another.")])
+def test_describe_wants_the_description_once(ingest, given):
+    result = _invoke("describe", "ingest", *given)
+
+    assert result.exit_code == 2
+    assert "Give the description once" in result.output
+    ingest.save.assert_not_called()
 
 
 # endregion

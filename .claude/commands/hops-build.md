@@ -133,7 +133,8 @@ a question you are about to ask depends on.
   every other line.
 - **Every asset you create names `<slug>` in its description** (feature groups, feature views,
   models, deployments, jobs, apps): `hops factory system delete --assets` deletes an asset whose
-  name does not carry the slug only when its description names the system.
+  name does not carry the slug only when its description names the system. A job gets it as it is
+  deployed, `hops job deploy ... --description '<slug>: <what it does>'`, with no second call.
 - **Run onwards.** `/hops-build <phase>` runs that phase and then every later phase that is not
   `met` or that the rerun invalidated (a new model invalidates `inference` onwards; a new feature
   pipeline invalidates `training` onwards; see the transition table), through `verify`, without

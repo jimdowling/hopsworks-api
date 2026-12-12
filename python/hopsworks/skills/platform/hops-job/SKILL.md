@@ -42,6 +42,9 @@ hops job deploy feature-pipeline feature_pipeline.py \
   --env python-feature-pipeline --cron @daily --run --wait --overwrite
 ```
 
+`--description '<text>'` sets the job's description in the same call; later,
+`hops job describe <name> '<text>'` changes it.
+
 Key fact: a job created without an environment silently takes the job type's
 default. Name it with `--env` on `hops job create` or `hops job deploy`, or,
 from a program, via the SDK:
@@ -82,7 +85,7 @@ for Python, ingestion and agent jobs, `spark.executor.memory`,
 `spark.executor.instances`, ... for Spark, `workerMemory`, `workerGpus`, ... for
 Ray. `execution.resources` shows what a run was given.
 
-To choose the LLM the job's code gets from the project's LLM gateway, set the `llm` key of the config to `{"source": "PROJECT" | "SHARED" | "EXTERNAL", "id": ...}`, a model listed by `project.get_model_serving().get_llm_models()`; leave it out to follow the project default model.
+To choose the LLM the job's code gets from the project's LLM gateway, set the `llm` key of the config to `{"source": "PROJECT" | "SHARED" | "EXTERNAL", "id": ...}`, a model listed by `project.get_model_serving().get_llm_models()`; leave it out to follow the project default model. `hops job deploy` takes it as `--llm <source>:<id>`.
 Inside the job, `project.get_model_serving().get_workload_llm_client()` returns an OpenAI client and the model name.
 
 Pick the environment for the job's role: `python-feature-pipeline` (feature

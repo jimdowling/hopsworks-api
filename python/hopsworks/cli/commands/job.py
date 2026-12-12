@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 import click
 from hopsworks.cli import output, session
+from hopsworks.cli.commands.agent import _llm_pick
 
 
 if TYPE_CHECKING:
@@ -317,6 +318,17 @@ def job_create(
     show_default=True,
     help="Overwrite the uploaded script if it exists: a redeploy runs the new script.",
 )
+@click.option("--description", help="Free-form description of the job.")
+@click.option(
+    "--llm",
+    metavar="default|SOURCE:ID",
+    callback=lambda _ctx, _param, value: _llm_pick(value),
+    help="The model of the project's LLM gateway the job's code gets in "
+    "HOPSWORKS_LLM_MODEL: 'default' for the project default model, or SOURCE:ID "
+    "of a model ModelServing.get_llm_models() lists (PROJECT:<deployment>, "
+    "SHARED:<project>/<deployment>, EXTERNAL:<provider>/<model>). When omitted, the "
+    "job follows the project default.",
+)
 @click.pass_context
 def job_deploy(
     ctx: click.Context,
@@ -331,6 +343,8 @@ def job_deploy(
     wait: bool,
     upload_dir: str | None,
     overwrite: bool,
+    description: str | None,
+    llm: dict[str, str] | None,
 ) -> None:
     """Deploy a job end to end: upload, set environment, schedule, run.
 
@@ -350,11 +364,18 @@ def job_deploy(
         wait: With ``do_run``, block until the execution terminates.
         upload_dir: HopsFS directory for a local script upload.
         overwrite: Overwrite an existing uploaded script.
+        description: Free-form description of the job.
+        llm: The model of the project's LLM gateway the job's code gets, or None to follow the project default.
     """
     project = session.get_project(ctx)
     api = project.get_job_api()
 
     config = _job_config(api, job_type, script, environment, main_class, app_args)
+    if description:
+        config["description"] = description
+    # The project default is what a job follows without a pick, so only another model is sent.
+    if llm is not None and llm["source"] != "DEFAULT":
+        config["llm"] = llm
 
     if os.path.isfile(script):
         dataset = project.get_dataset_api()
@@ -989,16 +1010,25 @@ def job_remove_tag(ctx: click.Context, name: str, tag: str) -> None:
 
 @job_group.command("describe")
 @click.argument("name")
-@click.option("--description", required=True, help="New description of the job.")
+@click.argument("text", required=False)
+@click.option("--description", help="New description of the job.")
 @click.pass_context
-def job_describe(ctx: click.Context, name: str, description: str) -> None:
-    """Set the description of a job.
+def job_describe(
+    ctx: click.Context, name: str, text: str | None, description: str | None
+) -> None:
+    """Set the description of the job NAME to TEXT, or to --description.
 
     Args:
         ctx: Click context.
         name: Job name.
-        description: New description.
+        text: New description.
+        description: New description, as an option.
     """
+    if (text is None) == (description is None):
+        raise click.UsageError(
+            "Give the description once: hops job describe NAME 'TEXT', or --description 'TEXT'."
+        )
+    description = text if description is None else description
     job = _get_job(ctx, name)
     try:
         job.description = description
