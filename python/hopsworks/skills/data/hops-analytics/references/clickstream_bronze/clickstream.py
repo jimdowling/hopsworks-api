@@ -4,7 +4,8 @@ One program for the layer's three jobs, picked with --mode:
 
 - backfill: create the feature groups and fill them with the 30 days of history up to the
   last midnight (UTC): 10,000 customers, 1,000 products, 20,000 orders and 1,000,000 clicks.
-- clicks: write 10,000 clicks for one hour.
+- clicks: write one hour of clicks, at the history's rate: about 1,400 an hour, more in the
+  evening than at night.
 - daily: write one day of new customers, products and orders, and the day's updates to them:
   profile changes, price changes, discontinued products and order status changes.
 
@@ -42,7 +43,6 @@ N_PRODUCTS = 1_000
 N_ORDERS = 20_000
 N_CLICKS = 1_000_000
 HISTORY_DAYS = 30
-HOURLY_CLICKS = 10_000
 DUPLICATE_RATE = 0.00001  # 0.001% of clicks arrive twice
 # A day's changes, as Poisson means.
 DAILY = {
@@ -157,6 +157,18 @@ def _rng(start: datetime, salt: int) -> np.random.Generator:
     return np.random.default_rng([_epoch(start), salt])
 
 
+def _traffic(hour):
+    """How busy an hour of the day is against the average hour: 0.2 at 07:00 to 1.8 at 19:00, averaging 1."""
+    return 1 + 0.8 * np.sin((hour - 13) / 24 * 2 * np.pi)
+
+
+def clicks_between(start: datetime, end: datetime) -> int:
+    """How many clicks the hours of [start, end) get: the history's rate, shaped as its days are."""
+    per_hour = N_CLICKS / (HISTORY_DAYS * 24)
+    hours = pd.date_range(start, end, freq="h", inclusive="left")
+    return max(1, round(float((per_hour * _traffic(hours.hour.to_numpy())).sum())))
+
+
 def _times(
     rng: np.random.Generator, start: datetime, end: datetime, n: int
 ) -> pd.Series:
@@ -167,7 +179,7 @@ def _times(
         offsets = rng.uniform(0, seconds, n)
     else:
         hours = np.arange(24)
-        shape = 1 + 0.8 * np.sin((hours - 13) / 24 * 2 * np.pi)
+        shape = _traffic(hours)
         hour = rng.choice(hours, n, p=shape / shape.sum())
         offsets = (
             rng.integers(0, days, n) * 86400.0 + hour * 3600.0 + rng.uniform(0, 3600, n)
@@ -427,7 +439,7 @@ def as_of(rows: pd.DataFrame, key: str, before: datetime) -> pd.DataFrame:
 
 
 def _duplicates(rng: np.random.Generator, n: int) -> np.ndarray:
-    """The rows delivered twice: DUPLICATE_RATE of n, drawn so an hour of 10,000 clicks gets one about every ten hours."""
+    """The rows delivered twice: DUPLICATE_RATE of n, drawn so an hour of 1,400 clicks gets one about every three days."""
     expected = n * DUPLICATE_RATE
     count = (
         int(round(expected)) if expected >= 1 else int(rng.binomial(n, DUPLICATE_RATE))
@@ -873,9 +885,8 @@ def hourly_clicks(fs, lifecycle: str, start: datetime, end: datetime) -> None:
             ),
         )
     )
-    hours = max(1, round((end - start).total_seconds() / 3600))
     clicks = make_clicks(
-        _rng(start, 2), start, end, HOURLY_CLICKS * hours, customers, products
+        _rng(start, 2), start, end, clicks_between(start, end), customers, products
     )
     for table, df in (
         ("clicks", clicks),

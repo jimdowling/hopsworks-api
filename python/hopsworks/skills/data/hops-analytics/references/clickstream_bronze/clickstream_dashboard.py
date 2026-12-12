@@ -62,16 +62,16 @@ CHARTS = [
     },
     {
         "name": "traffic_daily",
-        "title": "Sessions and sessions with a purchase, per day",
+        "title": "Sessions, sessions with a purchase and orders, per day",
         "kind": "line",
-        "metrics": ["sessions", "purchase_sessions"],
+        "metrics": ["sessions", "purchase_sessions", "orders"],
         "width": 6,
     },
     {
         "name": "revenue_daily",
-        "title": "Revenue and orders per day",
+        "title": "Revenue per day (EUR)",
         "kind": "line",
-        "metrics": ["revenue", "orders"],
+        "metrics": ["revenue"],
         "width": 6,
     },
     {
@@ -202,7 +202,10 @@ def params(chart: dict, semantic: bool) -> dict:
         "groupby": list(chart["by"]),
         "metrics": metrics,
         "adhoc_filters": [],
-        "row_limit": 10,
+        # Every row, ten to a page: a row limit of ten would warn that the data is partial.
+        "row_limit": 1000,
+        "server_page_length": 10,
+        "page_length": 10,
         "timeseries_limit_metric": metrics[0],
         "order_desc": True,
         "show_cell_bars": True,
