@@ -415,8 +415,8 @@ hops app url customer-lookup
 session (an API key gets a 401). `--start` returning `serving=yes` means the
 readiness probe on `/health` passed. In a Hopsworks terminal, whose `kubectl`
 reads the project namespace, then call the page and each API route the
-description implies at the pod's own address (a terminal refuses
-`kubectl port-forward` and `kubectl exec`):
+description implies at the pod's own address
+(a terminal refuses `kubectl port-forward` and `kubectl exec`):
 
 ```bash
 POD=$(kubectl get pods -o name | grep customer-lookup | head -1)
