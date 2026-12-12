@@ -1084,6 +1084,8 @@ def test_the_semantic_chat_app_asks_for_no_endpoint_or_key():
     assert "never ask for an endpoint or an API key" in guide
     # A Terminal is given no model, so the run there sets what a deployed app gets.
     assert "get_openai_url()" in guide and "HOPSWORKS_LLM_MODEL=default" in guide
+    # A Terminal's own server listens on 8080.
+    assert "APP_PORT=18080" in guide and "localhost:8080" not in guide
 
 
 def test_semantic_refuses_a_blueprint_the_references_do_not_hold(tmp_path, monkeypatch):
