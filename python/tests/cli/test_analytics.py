@@ -1862,3 +1862,15 @@ def test_the_shop_app_keeps_the_llms_error_text_in_its_log(shop_app):
     assert (
         failed.value.detail == "The LLM did not answer; the app's log has the detail."
     )
+
+
+@pytest.mark.parametrize("layer", ["bronze", "silver", "gold", "semantic"])
+def test_a_layers_repository_ignores_its_lease_and_what_the_cli_writes_beside_it(layer):
+    ignored = (
+        (analytics.REFERENCES / f"{layer}_template" / "gitignore")
+        .read_text(encoding="utf-8")
+        .splitlines()
+    )
+    # The lease holds its token; the edit files and the status report are rewritten by the CLI.
+    for name in (".hops.lock", ".system.yaml.*", "status/"):
+        assert name in ignored, name
