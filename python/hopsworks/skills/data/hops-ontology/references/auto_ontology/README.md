@@ -915,14 +915,15 @@ Serving means `/health` answered the readiness probe; a `table_count` above zero
 With `embedding_mode: cpu` the app copies the model's files to its pod's disk and loads them before it serves, which each start of a pod waits for; it refuses to start, naming the fix, when its environment has no torch or sentence-transformers, the model's version is not in the Model Registry, or the model answers another size than `embedding.dimension`.
 Every job but `<slug>-translate` refuses to start until the app has created its tables, so the app comes before the `sources` phase.
 Then check it through the app proxy: `hops ontology status <slug>` prints the facts and, before ingest and compile, exits 1 with blockers such as no source ingested and the ontology not compiled, which is expected here; an HTTP error is not.
-An error that names `hopsable_proxy_enabled` means the cluster has app proxy tokens off, which every `hops ontology` command needs, and with them the checks of `compile` and all of `verify`: set `app` `unmet` with that reason, tell the user that a cluster administrator sets the variable `hopsable_proxy_enabled` to `true`, and stop, since the build resumes at this check once it is on.
+An error that names `hopsable_proxy_enabled` means the cluster mints no app proxy token, which every `hops ontology` command but `checkpoint` needs: record `proxy_tokens: off` in the `app` block and go on, since the app serves, as step 4 printed.
+The later phases say what replaces a `hops ontology` command then: `checkpoint` reads the project's copy of the graph, and verify asks its questions through the chat agent.
 A Terminal refuses `kubectl port-forward` and `kubectl exec`, so nothing reaches the app around the proxy.
 A failed start: `hops app logs <slug>`, fix, `hops app start <slug>`, at most five times.
 The agent's state is `Running` once its pod answers; one that failed says why in `hops deployment logs <agent>`.
 The chat app's log (`hops app logs <agent>_chat`) says when its page did not build, in which case it serves the SDK's default page: the chat still answers, without the ontology's starting questions or the results under the replies.
 While the agent has no chat app that serves, the app's **Chat** page is the app's own chat, which asks the app directly and records no trace or feedback: when the agent or its chat app did not start, tell the user why, record `chat: app` in the `app` block, and go on.
 
-Record `app: {status: met, name: <slug>, url: /hopsworks-api/pythonapp/<project>/<slug>/, table_prefix: <prefix>, chat: agent, ui: {language: <code>, translated: <true or false>}}`: the phase's block is the app's; `ui` only with `ui` in `ontology.yaml`, and `translated` false with the run's error when it failed.
+Record `app: {status: met, name: <slug>, url: /hopsworks-api/pythonapp/<project>/<slug>/, table_prefix: <prefix>, chat: agent, ui: {language: <code>, translated: <true or false>}}`: the phase's block is the app's; `ui` only with `ui` in `ontology.yaml`, and `translated` false with the run's error when it failed; `proxy_tokens: off` only on a cluster that mints none.
 Record the agent under `serving.deployments` as `{deployment: <agent>, role: agent, chat_app: <agent>_chat}`, beside the system's model deployments: it is this system's own, so `hops factory system delete <slug> --assets` deletes it, Hopsworks deletes its chat app with it, and the delete removes the chat app's folder, `Resources/chat-apps/<agent>_chat`.
 With `<slug>-translate`, also record `{name: translate, job: {name: <slug>-translate}}` under `features.pipelines`, beside the jobs the sources phase records.
 
@@ -1190,7 +1191,8 @@ Then check the exit conditions, reading the accepted generation read-only:
 
 ```bash
 hops ontology checkpoint $SLUG
-G=$(hops ontology checkpoint $SLUG --json | python -c "import json, sys; print(json.load(sys.stdin)['owner_path'])")
+# The owner's path, or the project's copy where the cluster mints no proxy token (`owner_path` is then null).
+G=$(hops ontology checkpoint $SLUG --json | python -c "import json, sys; d = json.load(sys.stdin); print(d['owner_path'] or d['copy_path'])")
 # Every eligible table has a Term; a table whose columns are all foreign keys legitimately gets none.
 relate --read-only -d $G --json "MATCH (t:Table) WHERE NOT (t)-[:REPRESENTS]->(:Term) AND EXISTS { MATCH (t)-[:CONTAINS]->(c:Column) WHERE NOT (c)-[:FOREIGN_KEY]->(:Column) } RETURN t.name AS table"
 relate --read-only -d $G "MATCH (:Table)-[:REPRESENTS]->(term:Term) RETURN count(DISTINCT term) AS terms"
@@ -1214,6 +1216,7 @@ print(project.id == record["id"], project.root_path, build.id, build.status, len
 ```
 
 - **Graph.** `hops ontology checkpoint` prints a `generation` above the one it printed before the run, equal to `head generation`, and a `published at` after the run started.
+  Where the cluster mints no proxy token it prints the project's copy, with neither of the last two: the `generation` above the earlier one is the check, and the copy is built as the run ends.
 - **Terms.** The first query returns no table, and the second counts the Terms.
 - **Semantic project.** The recorded project has that id and a root that ends in `/ontology/<slug>/semantic`, or the adopted project's root, it serves a `VALID` build with at least one metric, and the graph's `Ontology` node names that build or an earlier one of the same files.
   The semantic layer makes a new build of unchanged files when a feature group of the project is created or recreated, as the documents run and other systems do, so the served build can be later than the one compile mirrored (`mirrored build <n>` in its log) and still define the same: the count of `Metric` nodes then equals the served build's metrics, and no compile is run for it, whose log would only say `build <m> defines what build <n> did: the graph mirrors it already`.
@@ -1248,6 +1251,10 @@ time hops ontology ask $SLUG "What does <one of those terms> mean?" --json
 
 The answer's `semantic_query.kind` is `document`, or a query's kind with `with_documents` true, and its `passages` hold at least one with a `number`, which its text cites as `[<number>]`, the `name` of one of the system's documents and the `quote`; `hops ontology documents list $SLUG` lists the documents.
 An answer without such a passage sets `verify` `unmet` with the question and the answer's kind.
+With `proxy_tokens: off` in the `app` block, `hops ontology ask` is refused: ask each of these questions through the chat agent instead, with the block below, one conversation a question.
+The reply's `metadata["ontology"]` then holds what the record needs, the `kind`, the `metrics`, the `sql` and the `rows` of its semantic query, and a drafted metric's name as `draft` with `state` `pending_confirmation`; the answer is `reply.text` up to its last line, the link to the kept answer; and the documents' question passes when `reply.citations` holds a passage, whose `title` is one of the system's documents.
+Take the term to ask about from what the documents run reported, since `hops ontology documents items` is refused too.
+
 Then ask the first question again through the chat agent, as the app's **Chat** page does, and a follow-up in the same conversation:
 
 ```python
@@ -1269,7 +1276,7 @@ print(again.text)
 The first reply is the answer `hops ontology ask` gave, ending with a link to the kept answer in the app, and the second says it shows the first one's result again with no query run: the agent reaches the app, and the conversation carries from one question to the next.
 A reply that says the app is not answering, or that names no member, sets `verify` `unmet` with that reply.
 
-Then run `hops ontology status <slug>` (exits 0 when ready) and `hops factory system status <slug>`, fix what fails, and run them again.
+Then run `hops ontology status <slug>` (exits 0 when ready; left out with `proxy_tokens: off`) and `hops factory system status <slug>`, fix what fails, and run them again.
 
 Record each question, answer, kind, metrics, SQL and time, and the documents' question with the documents it cites, and set `system.status: built`:
 
@@ -1282,6 +1289,7 @@ verify:
   last_run: {when: <UTC>, problems: []}
 ```
 
+With `proxy_tokens: off`, tell the user that the `hops ontology` commands, but `checkpoint`, and the MCP tools are refused on this cluster until an administrator sets the variable `hopsable_proxy_enabled` to `true`, and that the app, its chat and the agent need nothing of it.
 Tell the user where the app is (`hops app url <slug>`, and the system's App view in the Factory), that its **Chat** page is the chat of the system's agent deployment, which keeps each member's conversations, so a question can refer to an earlier answer, and takes a thumbs up or down on a reply, recorded with the turn's trace on the agent's page in Hopsworks, that `hops ontology ask` and the MCP tools ask it from a terminal, that the semantic project can be opened and extended in Hopsworks under `Resources/ontology/<slug>/semantic`, or an adopted one at its own root, that a chat answer with rows can be kept on the app's **Dashboard**, shared by the Data owners and Data scientists, and refreshed there without the LLM, and that Observers and Feature store restricted members get the catalog read-only, no chat and no dashboard, since both answer with the login of the member who runs the app.
 With documents, tell them too that what the documents state is used at once, with its citation, and that a Data owner or Data scientist certifies or rejects it on the app's **Documents** page or with `hops ontology documents certify` and `reject`.
 With `ui` in `ontology.yaml`, tell them that the app's own text is in that language, that text from its server, the chat's answers and the data stay as they are, and, when `<slug>-translate` failed, that the app shows English until it runs again ([The UI language](#the-ui-language)).

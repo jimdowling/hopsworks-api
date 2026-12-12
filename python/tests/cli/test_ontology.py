@@ -944,6 +944,7 @@ def test_checkpoint_for_an_observer_names_the_newest_project_copy(
     rows = [line.split("  ")[0] for line in done.output.splitlines()]
     assert "owner reads" not in rows and "head generation" not in rows
     assert "the owner's path and the head generation are not available" in done.output
+    assert "or the cluster has them switched off" in done.output
 
 
 def test_checkpoint_of_a_system_of_the_earlier_layout(mock_project, monkeypatch):
@@ -2847,13 +2848,23 @@ def test_the_example_answers_follow_from_the_data(wwi):
 # region What a build on a cluster found
 
 
-def test_the_readme_stops_at_the_app_when_proxy_tokens_are_off():
+def test_the_readme_builds_on_a_cluster_that_mints_no_proxy_token():
     readme = (REF / "README.md").read_text(encoding="utf-8")
     app = readme[readme.index("\n## app\n") : readme.index("\n## sources\n")]
-    # Every `hops ontology` command needs a proxy token, so compile's checks and verify cannot run.
+    # The app serves without a token; only the `hops ontology` commands need one.
     assert "`hopsable_proxy_enabled`" in app
-    assert "set `app` `unmet`" in app
+    assert "record `proxy_tokens: off` in the `app` block and go on" in app
+    assert "set `app` `unmet`" not in app
     assert "kubectl port-forward" in app
+    compile_phase = readme[
+        readme.index("\n## compile\n") : readme.index("\n## verify\n")
+    ]
+    # The checks read the project's copy where the owner's path is not given.
+    assert "print(d['owner_path'] or d['copy_path'])" in compile_phase
+    verify = readme[readme.index("\n## verify\n") :]
+    assert "ask each of these questions through the chat agent instead" in verify
+    assert '`metadata["ontology"]`' in verify and "`reply.citations`" in verify
+    assert "left out with `proxy_tokens: off`" in verify
 
 
 def test_the_readme_accepts_a_later_build_of_the_same_files():

@@ -912,6 +912,41 @@ class TestProjectCopy:
             "copy_path": "/hopsfs/Resources/ontology/sales-ontology/graph/checkpoint-000000000012-6f2c",
         }
 
+    def _tokens_off(self, hopsworks_client, code=120012):
+        """Refuse the token as a cluster that mints none does, and list one copy."""
+
+        def send(method, path, *args, **kwargs):
+            if path[-1] == "proxy-token":
+                raise _error(
+                    400,
+                    {"errorCode": code, "errorMsg": "App proxy tokens are disabled"},
+                    url=_MINTING,
+                )
+            if path[3] == "download":
+                response = MagicMock()
+                response.content = json.dumps(
+                    _manifest(path[-1].split("/")[-2])
+                ).encode()
+                return response
+            return _copies("checkpoint-000000000012-6f2c")
+
+        hopsworks_client._send_request.side_effect = send
+
+    def test_a_cluster_that_mints_no_token_reads_the_copy_too(self, hopsworks_client):
+        self._tokens_off(hopsworks_client)
+
+        graph = ontology_api._checkpoint("sales-ontology")
+
+        assert graph["generation"] == 12
+        assert graph["owner_path"] is None
+        assert graph["copy_path"].endswith("/graph/checkpoint-000000000012-6f2c")
+
+    def test_another_refusal_to_mint_is_not_taken_for_one(self, hopsworks_client):
+        self._tokens_off(hopsworks_client, code=120011)
+
+        with pytest.raises(RestAPIError):
+            ontology_api._checkpoint("sales-ontology")
+
     def test_a_newer_copy_whose_manifest_does_not_match_its_name_is_passed_over(
         self, hopsworks_client
     ):

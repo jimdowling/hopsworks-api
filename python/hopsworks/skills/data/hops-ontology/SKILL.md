@@ -44,7 +44,7 @@ In an air-gapped install the LLM gateway serves models hosted in Hopsworks, an e
 ## Contract
 - **Input:** SQL data sources with SHARED credentials of a type Trino reads (MySQL, PostgreSQL), feature groups of the project, or both; the semantic layer and Trino switched on; for models on the LLM gateway, the gateway switched on for the project and the models granted to it or registered for it; for the embedding model on CPU, the default, the CPU torch of the `python-agent-pipeline` image; for local models, a GPU node with time-slicing; for models the project runs itself on a cluster that cannot reach Hugging Face, the models in the project's Model Registry.
 - **Output:** a running app that answers questions through the system's semantic project, with the semantic query and the SQL it planned, and drafts a metric for a question no metric answers.
-- **Pre-condition:** a Data owner builds it (the example creates tables, a new catalog needs a Data owner, and delete needs a Data owner); `hopsable_proxy_enabled` on the cluster for the CLI and MCP tools.
+- **Pre-condition:** a Data owner builds it (the example creates tables, a new catalog needs a Data owner, and delete needs a Data owner); `hopsable_proxy_enabled` on the cluster for the `hops ontology` commands and the MCP tools, which the build, the app and its chat agent do not need: on a cluster that mints no proxy token the build records it and verifies through the agent.
 
 ## Build one
 
@@ -232,7 +232,7 @@ hops ontology restore <slug> <checkpoint id>     # publish that generation again
 | Observer, Feature store restricted | the catalog and tags, read-only, without sample values, and what the documents state without quotes; no chat, since chat answers with the login of the member who runs the app |
 | Not a member | refused |
 
-Only Data owners and Data scientists can mint the proxy token, so only they can use `hops ontology` and the MCP tools; `hops ontology checkpoint` alone also answers an Observer, from the project's copy.
+Only Data owners and Data scientists can mint the proxy token, so only they can use `hops ontology` and the MCP tools; `hops ontology checkpoint` alone also answers an Observer, and anyone on a cluster that mints no proxy token, from the project's copy.
 
 ## When it does not answer
 

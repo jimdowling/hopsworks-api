@@ -1,7 +1,7 @@
 """``hops ontology``: ask an ``ontology`` factory system questions about its data and its documents, confirm the metrics it drafts, review what its documents state, certify or remove its Terms, check it can answer, find its ontology graph, and restore an earlier generation of it.
 
 Every command reaches the system's app through the Hopsworks app proxy with a proxy token, which only a Data owner or Data scientist can mint, and only on a cluster with ``hopsable_proxy_enabled``.
-Only ``checkpoint`` also serves a member who cannot mint one, from the project's copy of the graph.
+Only ``checkpoint`` also serves a member who cannot mint one, and every member on a cluster that mints none, from the project's copy of the graph.
 The app is named after the system's slug.
 """
 
@@ -412,7 +412,7 @@ def ontology_checkpoint(ctx: click.Context, slug: str) -> None:
 
     The owner, in whose home the system's directory is, reads the checkpoint itself.
     Every other member reads the project's copy, the newest `checkpoint-*` directory in it, which leaves out what an Observer may not see and is built when a job ends.
-    An Observer, who cannot mint the app's proxy token, gets the newest copy whose manifest matches its name, without the owner's path or the head generation.
+    An Observer, who cannot mint the app's proxy token, and anyone on a cluster with proxy tokens switched off (`hopsable_proxy_enabled`), gets the newest copy whose manifest matches its name, without the owner's path or the head generation.
     Open either read-only.
 
     Args:
@@ -445,8 +445,9 @@ def ontology_checkpoint(ctx: click.Context, slug: str) -> None:
             ],
         )
         output.info(
-            "Your role cannot mint a proxy token for %s, so this is the newest checkpoint in the project's copy "
-            "whose manifest matches its name; the owner's path and the head generation are not available to your role.",
+            "No proxy token could be minted for %s (your role cannot mint one, or the cluster has them switched off), "
+            "so this is the newest checkpoint in the project's copy whose manifest matches its name; "
+            "the owner's path and the head generation are not available this way.",
             slug,
         )
         return

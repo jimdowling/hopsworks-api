@@ -44,6 +44,8 @@ _logger = logging.getLogger(__name__)
 
 MAX_ROWS = 100
 _PROXY_COOKIE = "proxy_session"
+# Hopsworks' error code for a cluster whose app proxy mints no token (`hopsable_proxy_enabled` is false).
+_PROXY_TOKENS_OFF = "120012"
 _SSE_DATA = "data:"
 _SSE_DONE = "[DONE]"
 # A cached token is minted again this long before the backend's expiry.
@@ -449,7 +451,7 @@ def _metrics(app_name: str) -> dict[str, Any]:
 def _checkpoint(app_name: str) -> dict[str, Any]:
     """The accepted checkpoint of the ontology graph the app serves, and where it is read with Cypher.
 
-    A member who cannot mint the proxy token, an Observer, gets the newest checkpoint in the project's copy instead, which catches up with the accepted one when a job ends.
+    A member who cannot mint the proxy token, an Observer or anyone on a cluster with proxy tokens switched off, gets the newest checkpoint in the project's copy instead, which catches up with the accepted one when a job ends.
 
     Returns:
         `checkpoint_id`, `generation` (the one the app serves), `head_generation` (the newest the history accepted, ahead of `generation` while the app installs it), `published_at`, `graph_model`, `owner_path` (the checkpoint's directory in the graph store, which only the owner, in whose home the system is, can read) and `project_copy` (the directory of the project's copies of the graph, which every member reads: the newest `checkpoint-<generation>-<id>` in it).
@@ -463,7 +465,8 @@ def _checkpoint(app_name: str) -> dict[str, Any]:
         graph = _get(app_name, _GRAPH_PATH)
     except RestAPIError as exc:
         status = getattr(exc.response, "status_code", None)
-        if not (_minting(exc) and status == RestAPIError.STATUS_CODE_FORBIDDEN):
+        forbidden = _minting(exc) and status == RestAPIError.STATUS_CODE_FORBIDDEN
+        if not (forbidden or _tokens_off(exc)):
             raise
         return _project_copy(app_name)
     if not graph.get("published") or "generation" not in graph:
@@ -819,6 +822,11 @@ def _detail(response: Any) -> str:
 def _minting(exc: RestAPIError) -> bool:
     """Whether Hopsworks refused to mint the proxy token, before the app was asked anything."""
     return "/proxy-token" in str(getattr(exc, "url", ""))
+
+
+def _tokens_off(exc: RestAPIError) -> bool:
+    """Whether Hopsworks mints no proxy token for anyone: the cluster has them switched off (`hopsable_proxy_enabled`)."""
+    return _minting(exc) and str(getattr(exc, "error_code", "")) == _PROXY_TOKENS_OFF
 
 
 def _probe(app_name: str, path: str) -> Any:

@@ -24,18 +24,22 @@
   --hw-surface: #1c1c20;
 }
 
-/* In a frame, the page around it says where this is and who is signed in. */
+/* In a frame, the page around it says where this is and who is signed in:
+   the header stays only where it holds the button that opens the conversations. */
 .framed .hw-top {
-  padding: 6px 16px;
-}
-
-.framed .hw-identity h1 {
-  font-size: 0.9375rem;
-}
-
-.framed .hw-identity p,
-.framed .hw-actions .hw-muted {
   display: none;
+}
+
+@media (max-width: 760px) {
+  .framed .hw-top {
+    display: flex;
+    padding: 6px 16px;
+  }
+
+  .framed .hw-identity,
+  .framed .hw-actions {
+    display: none;
+  }
 }
 
 .onto-step {
