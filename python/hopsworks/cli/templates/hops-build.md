@@ -135,6 +135,10 @@ a question you are about to ask depends on.
   models, deployments, jobs, apps): `hops factory system delete --assets` deletes an asset whose
   name does not carry the slug only when its description names the system. A job gets it as it is
   deployed, `hops job deploy ... --description '<slug>: <what it does>'`, with no second call.
+- **Record every feature group you create where the delete looks**: as `{feature_group: <name>, version: <n>}`
+  under `data.<source>.writes` or a `features.pipelines` entry's `writes`, as **hops-reqs** `system-yaml.md`
+  shows, a stream feature group a job writes included. `hops factory system delete --assets` finds the system's
+  feature groups there and nowhere else: one recorded in another shape, such as a list of names, is left behind.
 - **Run onwards.** `/hops-build <phase>` runs that phase and then every later phase that is not
   `met` or that the rerun invalidated (a new model invalidates `inference` onwards; a new feature
   pipeline invalidates `training` onwards; see the transition table), through `verify`, without
