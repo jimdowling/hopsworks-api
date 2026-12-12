@@ -1149,19 +1149,20 @@ def _delete_semantic_outputs(project: Any, services: dict) -> None:
         _check_semantic_project_id(record, semantic)
         checked.append(semantic.id)
 
+    apps = []
     for (kind, name), record in services.items():
         if kind != "app":
             continue
         app = project.get_app_api().get_app(name)
         if app is not None:
             _check_service_id(kind, record, _app_job_id(app))
-            raise click.ClickException(
-                f"Kept app {name} (job ID {record['id']}). The server deletes apps by "
-                "name, so it could delete a replacement. Verify ownership and remove "
-                "the app separately before retrying layer cleanup."
-            )
+            apps.append((name, app))
 
-    # By the checked id, so a project created under the same name since is kept.
+    # Each by its checked id, so one created under the same name since is kept.
+    # The apps first: they query the semantic project.
+    for name, app in apps:
+        app.delete()
+        output.success(f"✓ Deleted app {name}")
     for semantic_id in checked:
         api._delete_by_id(semantic_id)
 

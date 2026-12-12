@@ -1397,7 +1397,7 @@ def test_blueprint_collision_preserves_local_work_before_copying(
     ],
     ids=["recorded-id", "legacy-name"],
 )
-def test_semantic_teardown_waits_for_the_app_and_can_be_retried(
+def test_semantic_teardown_deletes_the_app_and_can_be_retried(
     tmp_path, monkeypatch, record
 ):
     from hopsworks_common import client
@@ -1442,6 +1442,10 @@ def test_semantic_teardown_waits_for_the_app_and_can_be_retried(
             if "semantic" in failing:
                 raise RuntimeError("export cleanup failed")
             return delete("semantic")
+        if method == "DELETE" and path[2:] == ["jobs", "sales-chat"]:
+            # By the id the layer recorded, so an app that took the name since is kept.
+            assert kwargs["query_params"] == {"jobId": 17}
+            return delete("app")
         pytest.fail(f"unexpected {method} {path}")
 
     project = SimpleNamespace(id=7, name="demo")
@@ -1480,22 +1484,15 @@ def test_semantic_teardown_waits_for_the_app_and_can_be_retried(
     monkeypatch.setattr(ml_system_api, "_remove", lambda ident: delete("registry"))
     monkeypatch.setattr(mlsystem, "_local_dir", lambda entry: target)
     args = ["factory", "system", "delete", "L", "--assets", "--yes"]
-    blocked = CliRunner().invoke(cli, args)
-    assert blocked.exit_code != 0
-    assert "Kept app sales-chat" in blocked.output
-    assert not events
-    assert (target / "system.yaml").is_file()
-
-    remaining.remove("app")
     failed = CliRunner().invoke(cli, args)
     assert failed.exit_code != 0
     assert "export cleanup failed" in failed.output
-    assert not events
-    assert target.exists()
+    assert events == ["app"]
+    assert (target / "system.yaml").is_file()
     failing.clear()
     done = CliRunner().invoke(cli, args)
     assert done.exit_code == 0, done.output
-    assert events == ["semantic", "job", "table", "registry"]
+    assert events == ["app", "semantic", "job", "table", "registry"]
     assert not target.exists()
 
 

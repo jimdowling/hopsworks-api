@@ -519,8 +519,8 @@ class AppApi:
         headers = {"content-type": "application/json"}
         return _client._send_request("GET", path_params, headers=headers) or {}
 
-    def _delete(self, app_name: str):
-        """Delete an app."""
+    def _delete(self, app_name: str, job_id: int | None = None):
+        """Delete an app; with `job_id`, only the app with that id, answering 404 when one created since took its name."""
         _client = client._get_instance()
         path_params = [
             "project",
@@ -528,7 +528,11 @@ class AppApi:
             "jobs",
             app_name,
         ]
-        _client._send_request("DELETE", path_params)
+        _client._send_request(
+            "DELETE",
+            path_params,
+            query_params={"jobId": job_id} if job_id is not None else None,
+        )
 
     def _trim_to_none(self, value: str | None) -> str | None:
         if value is None:
