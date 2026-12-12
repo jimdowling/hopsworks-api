@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import click
@@ -1031,6 +1032,58 @@ def test_semantic_copies_the_blueprint_and_records_its_parts(tmp_path, monkeypat
     assert "hops factory launch -- '/hops-semantic-layer shop-semantic'" in done.output
 
 
+@pytest.mark.parametrize(
+    "pick", [{"source": "DEFAULT"}, {"source": "EXTERNAL", "id": "openai/gpt-5.4"}]
+)
+def test_semantic_records_the_chat_apps_model_on_the_llm_gateway(
+    tmp_path, monkeypatch, pick
+):
+    _created(tmp_path, monkeypatch, "semantic", {**SEMANTIC_ANSWERS, "llm": pick})
+
+    assert _doc(tmp_path / "hops-shop" / "shop-semantic")["app"]["llm"] == pick
+
+
+def test_semantic_refuses_an_llm_that_is_no_pick(tmp_path, monkeypatch):
+    path = _answers_file(tmp_path, {**SEMANTIC_ANSWERS, "llm": "gpt-5.4"})
+
+    done = _create(monkeypatch, "semantic", path, "--no-launch")
+
+    assert done.exit_code != 0 and "llm" in done.output
+    assert not (tmp_path / "hops-shop").exists()
+
+
+def test_the_semantic_chat_app_asks_for_no_endpoint_or_key():
+    from hopsworks.cli import commands
+
+    references = (
+        Path(commands.__file__).parents[2]
+        / "skills"
+        / "data"
+        / "hops-analytics"
+        / "references"
+    )
+    template = (
+        Path(commands.__file__).parents[1] / "templates" / "hops-semantic-layer.md"
+    )
+    for path in (
+        references / "ecommerce_semantic" / "app" / "app.py",
+        references / "ecommerce_semantic" / "app" / "static" / "app.js",
+        references / "semantic_template" / "AGENTS.md",
+        template,
+    ):
+        text = path.read_text(encoding="utf-8")
+        for variable in ("LLM_URL", "LLM_MODEL", "LLM_API_KEY"):
+            assert variable not in text.replace("HOPSWORKS_LLM_MODEL", ""), path.name
+    app = (references / "ecommerce_semantic" / "app" / "app.py").read_text("utf-8")
+    assert "get_workload_llm_client(" in app
+    guide = template.read_text(encoding="utf-8")
+    assert (
+        "`--llm <source>:<id>` when `app.llm` names a model other than the default"
+        in guide
+    )
+    assert "never ask for an endpoint or an API key" in guide
+
+
 def test_semantic_refuses_a_blueprint_the_references_do_not_hold(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     for blueprint in (
@@ -1708,3 +1761,102 @@ def test_a_semantic_project_the_layer_reused_is_kept(monkeypatch, capsys, record
     analytics.delete_assets(None, doc, [], [], whole_layer=True)
     project.get_semantic_layer_api.return_value._delete_by_id.assert_not_called()
     assert "kept semantic project sales_orders" in capsys.readouterr().err
+
+
+@pytest.fixture
+def shop_app(monkeypatch):
+    """The ecommerce blueprint's chat app, loaded as its own process would, with a project that serves an LLM."""
+    import importlib.util
+    import sys
+
+    directory = analytics.REFERENCES / "ecommerce_semantic" / "app"
+    monkeypatch.syspath_prepend(str(directory))
+    spec = importlib.util.spec_from_file_location("shop_app", directory / "app.py")
+    module = importlib.util.module_from_spec(spec)
+    # Its request models name their types as text, which pydantic resolves in the module by name.
+    monkeypatch.setitem(sys.modules, "shop_app", module)
+    spec.loader.exec_module(module)
+    sys.modules.pop("translator", None)
+    project = SimpleNamespace(serving=SimpleNamespace(asked=[], reply="ok", fail=None))
+
+    def client_for(**kwargs):
+        serving = project.serving
+        serving.asked.append(("client", kwargs))
+        if isinstance(serving.fail, Exception):
+            raise serving.fail
+
+        def create(**request):
+            serving.asked.append(("chat", request))
+            if serving.reply is None:
+                raise RuntimeError("provider said: key sk-secret is over quota")
+            message = SimpleNamespace(content=serving.reply)
+            return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+
+        completions = SimpleNamespace(create=create)
+        return SimpleNamespace(chat=SimpleNamespace(completions=completions)), "default"
+
+    project.serving.get_workload_llm_client = client_for
+    project.get_model_serving = lambda: project.serving
+    monkeypatch.setattr(module, "_project", lambda: project)
+    module.project = project
+    return module
+
+
+def test_the_shop_app_asks_the_model_hopsworks_gave_it(shop_app):
+    said = shop_app._chat([{"role": "user", "content": "revenue by month"}])
+
+    assert said == "ok"
+    asked = shop_app.project.serving.asked
+    assert asked[0] == ("client", {"timeout": shop_app.LLM_TIMEOUT_S})
+    # The project default may be a model that sets its own sampling.
+    assert asked[1] == (
+        "chat",
+        {
+            "model": "default",
+            "messages": [{"role": "user", "content": "revenue by month"}],
+        },
+    )
+    # Looked up once, then kept for LLM_SECONDS.
+    shop_app._chat([{"role": "user", "content": "again"}])
+    assert [kind for kind, _ in asked] == ["client", "chat", "chat"]
+    assert shop_app._temperature("openai/gpt-4.1") == {"temperature": 0}
+
+
+def test_the_shop_app_without_a_usable_model_says_why_and_takes_no_question(shop_app):
+    from fastapi import HTTPException
+    from hsml.client.exceptions import ModelServingException
+
+    shop_app.project.serving.fail = ModelServingException(
+        "No LLM is configured for this project."
+    )
+
+    assert shop_app._llm() == (None, None, "No LLM is configured for this project.")
+    with pytest.raises(HTTPException) as refused:
+        shop_app.ask(shop_app.Ask(question="revenue by month"))
+    assert refused.value.status_code == 503
+    assert "No LLM is configured for this project." in refused.value.detail
+    assert "Queries edited by hand still run." in refused.value.detail
+
+
+def test_the_shop_app_keeps_a_failed_lookups_text_in_its_log(shop_app):
+    shop_app.project.serving.fail = RuntimeError("backend said: token abc")
+
+    client, model, problem = shop_app._llm()
+
+    assert client is None and model is None
+    assert "abc" not in problem and "log" in problem
+
+
+def test_the_shop_app_keeps_the_llms_error_text_in_its_log(shop_app):
+    from fastapi import HTTPException
+
+    shop_app.project.serving.reply = None
+
+    with pytest.raises(HTTPException) as failed:
+        shop_app._chat([{"role": "user", "content": "revenue"}])
+
+    assert failed.value.status_code == 502
+    assert "sk-secret" not in failed.value.detail
+    assert (
+        failed.value.detail == "The LLM did not answer; the app's log has the detail."
+    )

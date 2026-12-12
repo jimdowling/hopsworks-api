@@ -107,7 +107,15 @@ ANSWER_KEYS = {
 BRONZE_KEYS = {"slug", "name", "description", "lifecycle", "reference_code", "repo"}
 # A generator in the references: a directory holding its bronze.yaml.
 GENERATOR = re.compile(r"^[a-z][a-z0-9_]*_bronze$")
-SEMANTIC_KEYS = {"slug", "name", "description", "lifecycle", "reference_code", "repo"}
+SEMANTIC_KEYS = {
+    "slug",
+    "name",
+    "description",
+    "lifecycle",
+    "reference_code",
+    "repo",
+    "llm",
+}
 # A semantic layer blueprint in the references: a directory holding its semantic.yaml.
 BLUEPRINT = re.compile(r"^[a-z][a-z0-9_]*_semantic$")
 MODELINGS = ("star", "snowflake")
@@ -804,6 +812,10 @@ def _semantic_problems(answers: dict) -> list[str]:
         )
     if answers.get("lifecycle", "dev") not in LIFECYCLES:
         problems.append(f"lifecycle must be one of {', '.join(LIFECYCLES)}")
+    if answers.get("llm") is not None:
+        from hopsworks.cli.factory_spec import llm_pick_problems
+
+        problems += llm_pick_problems(answers["llm"], "llm")
     blueprint = str(answers.get("reference_code") or "")
     if (
         not BLUEPRINT.match(blueprint)
@@ -860,6 +872,9 @@ def _create_semantic(cwd: Path, answers: dict) -> Path:
     doc["semantic_project"] = {"name": name, **blueprint["semantic"]}
     doc["reconcile"] = blueprint.get("reconcile") or {}
     doc["app"] = {"name": f"{slug}-chat", **blueprint["app"]}
+    # The chat app's model on the project's LLM gateway; without an answer it follows the project default.
+    if answers.get("llm") is not None:
+        doc["app"]["llm"] = answers["llm"]
     _write(target, doc)
     return target
 

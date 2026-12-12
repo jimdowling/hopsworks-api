@@ -58,6 +58,13 @@ path, while the SDK `create_app(app_path=...)` takes a **project-relative** one
 readiness are `--app-base-path` and `--readiness-probe-path`. `logs` / `redeploy`
 may be absent on older deployed `hops` binaries.
 
+An app that calls an LLM uses a model of the project's LLM gateway, never an endpoint
+or API key of its own: `project.get_model_serving().get_workload_llm_client()` returns
+an OpenAI client and the model's name, authenticated with the app's own serving key.
+The app follows the project default model unless it is created with another,
+`--llm <source>:<id>` (SDK: `create_app(llm={"source", "id"})`), a model listed by
+`project.get_model_serving().get_llm_models()`.
+
 ## Ask the user (only when state is ambiguous)
 
 - Does the app need **custom libraries** not in `python-app-pipeline`? If so, clone the env and install `app-requirements.txt` (see **Custom libraries**).
