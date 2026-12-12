@@ -1276,6 +1276,8 @@ def delete_assets(
                 version=int(fg.version),
                 description=getattr(fg, "description", None),
             )
+    if whole_layer:
+        _delete_dashboards(project, doc)
     if services:
         _delete_semantic_outputs(project, services)
     for job_name in job_names:
@@ -1288,6 +1290,24 @@ def delete_assets(
     for fg in found:
         fg.delete()
         output.success(f"✓ Deleted feature group {fg.name} v{fg.version}")
+
+
+def _delete_dashboards(project: Any, doc: dict) -> None:
+    """Delete the Superset dashboards a gold layer's marts record, by id; one retitled since, or a Superset that cannot be read, keeps it and says so."""
+    from hopsworks.cli import teardown
+
+    for mart in doc.get("marts") or []:
+        for record in mart.get("dashboards") or []:
+            if not isinstance(record, dict) or not isinstance(record.get("id"), int):
+                continue
+            name = str(record.get("name"))
+            outcome = teardown.Deleter(project).delete(
+                teardown.Asset("dashboard", name, id=record["id"])
+            )
+            if outcome == "deleted":
+                output.success(f"✓ Deleted dashboard {name}")
+            else:
+                output.info(outcome if outcome != "gone" else f"dashboard {name}: gone")
 
 
 def _check_app_jobs(project: Any, names: set[str]) -> None:

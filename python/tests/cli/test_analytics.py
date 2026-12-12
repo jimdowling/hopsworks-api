@@ -583,6 +583,45 @@ def test_delete_gold_deletes_every_mart_and_a_shared_dimension_once(
     assert events[-1] == "entry"
 
 
+def test_delete_gold_deletes_the_dashboards_its_marts_record(tmp_path, monkeypatch):
+    recorded = [{"name": "Orders", "id": 4, "url": "https://h/4"}, {"name": "No id"}]
+    doc = {**GOLD, "marts": [{**GOLD["marts"][0], "dashboards": recorded}]}
+    target = _layer_dir(tmp_path, doc)
+    asked = []
+    monkeypatch.setattr(
+        teardown.Deleter,
+        "_dashboard",
+        lambda self, asset: asked.append((asset.name, asset.id)) or "deleted",
+    )
+
+    done, events = _delete(monkeypatch, target, {}, ["--assets"])
+
+    assert done.exit_code == 0, done.output
+    # By the recorded id alone; a dashboard without one is never guessed at.
+    assert asked == [("Orders", 4)]
+    assert events[-1] == "entry"
+
+
+def test_a_refused_gold_delete_keeps_its_dashboards(tmp_path, monkeypatch):
+    doc = {
+        **GOLD,
+        "marts": [{**GOLD["marts"][0], "dashboards": [{"name": "Orders", "id": 4}]}],
+    }
+    target = _layer_dir(tmp_path, doc)
+    monkeypatch.setattr(
+        teardown.Deleter, "_dashboard", lambda self, asset: pytest.fail("deleted")
+    )
+
+    done, events = _delete(
+        monkeypatch,
+        target,
+        {"fct_orders": {"analytics_table": '{"layer": "silver"}'}},
+        ["--assets"],
+    )
+
+    assert done.exit_code != 0 and events == []
+
+
 def test_delete_without_assets_only_forgets_the_entry(tmp_path, monkeypatch):
     target = _layer_dir(tmp_path, GOLD)
     done, events = _delete(monkeypatch, target, {}, [])

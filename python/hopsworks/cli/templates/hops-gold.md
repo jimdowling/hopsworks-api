@@ -105,7 +105,7 @@ Record its `id` from `hops --json semantic show <layer>_<mart>` in the mart's `s
 
 Build the Superset dashboards the mart's `requirements.dashboards` describes, in the user's words; with it empty, set the phase `done` with the note "no dashboards asked for" and build nothing.
 Load **hops-superset**. For each dashboard: ask with `AskUserQuestion` only what the text leaves open (which metric a chart shows, a filter's default), then write `marts/<mart>/dashboards/<name>.py`, which creates the dashboard or updates it in place and prints its URL, with datasets over the mart's gold tables through Trino (a semantic project's metrics: references/gold-marts.md), charts for the questions it answers and filters on the mart's dimensions; run it, open each chart's data (`hops superset chart info`), and check it is not empty and agrees with the mart's verified numbers.
-Record each in the mart's `dashboards` as `{name, id, url, script, charts}`, and commit the scripts.
+Record each in the mart's `dashboards` as `{name, id, url, script, charts}`, `name` its title in Superset and `id` a number, and commit the scripts: the layer's delete removes a dashboard by its id while it still has that title.
 Set the mart's `applied` to its spec (`name`, `description`, `cadence`, `freshness_hours`, `requirements`), its `status: built`, and report its tables, jobs, schedule, checks and dashboards with their URLs, in a few lines.
 
 ## Changing a mart
