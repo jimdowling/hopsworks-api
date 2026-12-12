@@ -45,6 +45,8 @@ INTERVALS = {
     "daily": timedelta(days=1),
     "weekly": timedelta(days=7),
 }
+# Hopsworks refuses a longer description of a feature group or a feature.
+DESCRIPTION_LIMIT = 256
 REJECTS_FEATURES = [
     ("reject_key", "string", "The source row's key, or a hash of a row without one"),
     ("reject_reason", "string", "The first validation rule the row failed"),
@@ -221,15 +223,23 @@ def read_sql(path: Path) -> str:
     return path.read_text(encoding="utf-8").strip().rstrip(";")
 
 
+def fit(text: str) -> str:
+    """Text cut to the longest description Hopsworks takes, ending in an ellipsis when cut."""
+    return text if len(text) <= DESCRIPTION_LIMIT else text[: DESCRIPTION_LIMIT - 1] + "…"
+
+
 def describe(table: dict) -> str:
-    """A table's description, with each metric's formula and unit when it records them, as a gold table's carries."""
-    metrics = [
-        f"{m['name']} = {m['formula']}" + (f" ({m['unit']})" if m.get("unit") else "")
-        for m in table.get("metrics") or []
-        if m.get("name") and m.get("formula")
-    ]
+    """A table's description, with as many of its metrics' formulas as fit, as a gold table's carries; the mart's README has them all."""
     text = table.get("description") or ""
-    return f"{text} Metrics: {'; '.join(metrics)}." if metrics else text
+    added = []
+    for m in table.get("metrics") or []:
+        if not (m.get("name") and m.get("formula")):
+            continue
+        metric = f"{m['name']} = {m['formula']}" + (f" ({m['unit']})" if m.get("unit") else "")
+        candidate = f"{text} Metrics: {'; '.join([*added, metric])}."
+        if len(candidate) <= DESCRIPTION_LIMIT:
+            added.append(metric)
+    return f"{text} Metrics: {'; '.join(added)}." if added else fit(text)
 
 
 def run_dir(slug: str) -> Path:
@@ -354,7 +364,8 @@ class Layer:
             time_travel_format="DELTA",
             statistics_config=False,
             features=[
-                Feature(n, type=offline_type(t), description=d) for n, t, d in features
+                Feature(n, type=offline_type(t), description=fit(d or ""))
+                for n, t, d in features
             ],
             parents=[
                 self.fs.get_feature_group(s, version=self.sources[s].get("version", 1))

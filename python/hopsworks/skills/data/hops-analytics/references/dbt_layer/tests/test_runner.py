@@ -125,6 +125,15 @@ def test_a_tables_metrics_are_in_its_description():
     assert rs.describe({"description": "Plain."}) == "Plain."
 
 
+def test_a_description_never_passes_the_limit_hopsworks_sets():
+    metrics = [{"name": f"m{i}", "formula": "sum(x) " * 10} for i in range(9)]
+    described = rs.describe({"description": "One row per sale.", "metrics": metrics})
+    assert len(described) <= rs.DESCRIPTION_LIMIT
+    assert described.startswith("One row per sale. Metrics: m0 = ")
+    long = rs.describe({"description": "x" * 400})
+    assert len(long) == rs.DESCRIPTION_LIMIT and long.endswith("…")
+
+
 def test_schema_changes_that_break_the_models_and_that_do_not():
     recorded = {"a": "bigint", "b": "varchar"}
     assert rs.schema_diff(recorded, dict(recorded)) == ([], [])
