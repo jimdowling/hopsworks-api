@@ -18,7 +18,8 @@ The system lives in this directory; its `system.yaml` holds the requirements the
 - The phases, in order: {phases}.
   When you start a phase, write `status: running` and `started` (UTC, ISO 8601) in its block; when it is done, `status: met` and `finished`.
   A phase you cannot finish gets `status: unmet` and a `reason`; stop and say why.
-- Record what you create (jobs, feature groups, feature views, models, deployments, apps, dashboards) under `outputs` in `system.yaml`, each with its name and version, so `hops factory system delete <system> --assets` can delete it later.
+- Record what you create under `outputs` in `system.yaml`, as you create it, as a list of `{{kind, name}}` entries: `kind` is `job`, `feature_group`, `feature_view`, `model`, `deployment` (an agent deployment too), `app`, `dashboard` or `environment` (one cloned for this system), with `version` for a feature group and `id` for a Superset dashboard.
+  `hops factory system delete <system> --assets` reads this list, so an asset left out of it stays behind when the system is deleted.
   Name each after `{slug}`, or put `{slug}` in its description: the delete keeps anything else as not this system's.
   A job takes its description as it is deployed: `hops job deploy ... --description '{slug}: <what it does>'`.
 - Keep the code in this directory, in a git repository.

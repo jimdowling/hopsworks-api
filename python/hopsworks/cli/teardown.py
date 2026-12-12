@@ -114,6 +114,8 @@ class Asset:
             )
         if self.owned_by and self.kind == "feature group" and self.version is None:
             return f"{self.kind} {self.name} (every other version {self.owned_by} made)"
+        if self.kind == "dashboard":
+            return f"dashboard {self.name} (id {self.id}, with the charts and datasets only it uses)"
         shown = f"{self.kind} {self.name}" + (
             f" v{self.version}" if self.version is not None else ""
         )
@@ -123,6 +125,7 @@ class Asset:
 # Downstream first: nothing is deleted while something still in the list reads it.
 ORDER = [
     "app",
+    "dashboard",
     "deployment",
     "job",
     "model",
@@ -138,7 +141,14 @@ ORDER = [
     "directory",
 ]
 # What system.yaml records as the system's own, so their names need not carry the slug.
-_RECORDED = {"semantic project", "time spine", "mount", "catalog", "shared environment"}
+_RECORDED = {
+    "semantic project",
+    "time spine",
+    "mount",
+    "catalog",
+    "shared environment",
+    "dashboard",
+}
 # What the semantic project's generator and the factory write under its root; anything else is a member's.
 _GENERATED = {"dbt_project.yml", "models/time_spine.yml", "models/generated.yml"}
 _DRAFTED = "models/drafted/"
@@ -183,6 +193,62 @@ def _strings(node: Any):
 
 def _version(value: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+# The kinds a factory's build records under `outputs`, as it may spell them, and the asset each is.
+_OUTPUT_KINDS = {
+    "app": "app",
+    "apps": "app",
+    "dashboard": "dashboard",
+    "dashboards": "dashboard",
+    "deployment": "deployment",
+    "deployments": "deployment",
+    "agent": "deployment",
+    "agents": "deployment",
+    "environment": "environment",
+    "environments": "environment",
+    "feature_group": "feature group",
+    "feature_groups": "feature group",
+    "feature group": "feature group",
+    "feature_view": "feature view",
+    "feature_views": "feature view",
+    "feature view": "feature view",
+    "job": "job",
+    "jobs": "job",
+    "model": "model",
+    "models": "model",
+}
+
+
+def _recorded_outputs(doc: dict):
+    """What a factory's build recorded under `outputs` as created by it: `(kind, name, version, id)` each.
+
+    A build writes the record as a list of `{kind, name}` entries or as a mapping of each kind to its entries, an entry a name or `{name, version, id}`.
+    An entry of a kind not known here, or without a name, is passed over: nothing is deleted on a guess.
+    An analytics layer's `outputs` is another record, which `layer_outputs` reads.
+    """
+    outputs = doc.get("outputs")
+    entries: list[tuple[Any, Any]] = []
+    if isinstance(outputs, dict):
+        for key, listed in outputs.items():
+            for entry in listed if isinstance(listed, list) else [listed]:
+                entries.append((key, entry))
+    elif isinstance(outputs, list):
+        for entry in outputs:
+            if isinstance(entry, dict):
+                entries.append((entry.get("kind") or entry.get("type"), entry))
+    for key, entry in entries:
+        kind = _OUTPUT_KINDS.get(str(key).strip().lower().replace("-", "_"))
+        name = entry.get("name") if isinstance(entry, dict) else entry
+        if kind is None or not isinstance(name, str) or not name.strip():
+            continue
+        entry = entry if isinstance(entry, dict) else {}
+        yield (
+            kind,
+            name.strip(),
+            _version(entry.get("version")),
+            _version(entry.get("id")),
+        )
 
 
 def _group_outputs(doc: dict) -> tuple[dict[str, set[int]], set[str]]:
@@ -341,6 +407,23 @@ def inventory(doc: dict, slug: str) -> list[Asset]:
             if versions:
                 groups.append(Asset("feature group", group, owned_by=slug))
 
+    if "layer" not in doc:
+        for kind, name, version, ident in _recorded_outputs(doc):
+            if kind == "feature group":
+                if not any(
+                    g.name == name and g.version in (None, version) for g in groups
+                ):
+                    groups.append(Asset("feature group", name, version))
+            elif kind == "dashboard":
+                # Deleted by its id alone, and only while it still has the recorded title.
+                if ident is not None:
+                    add(Asset("dashboard", name, id=ident))
+            elif kind == "environment":
+                # Only environments cloned for this system; a shared base keeps its own name.
+                if name.startswith(f"{slug}-"):
+                    add(Asset("environment", name))
+            else:
+                add(Asset(kind, name))
     for path in _pipeline_paths(doc, "writes"):
         add(Asset("directory", path))
     # Jobs follow the <slug>-<purpose> naming; some are named only in prose.
@@ -955,6 +1038,44 @@ class Deleter:
             )
         ]
         return self._each(Asset("job", prefix + "*"), jobs)
+
+    def _dashboard(self, asset: Asset) -> str:
+        """Delete the Superset dashboard the system recorded, then the charts no other dashboard shows and the datasets no chart is left on.
+
+        The dashboard goes by its id, and only while it still has the recorded title: Superset gives a deleted dashboard's id to none, but a restored or reset Superset numbers again from 1.
+        """
+        try:
+            api = self.project.get_superset_api()
+            found = (api.get_dashboard(asset.id) or {}).get("result") or {}
+        except Exception as exc:
+            if _missing(exc):
+                return "gone"
+            return f"kept {asset}: Superset could not be read: {exc}"
+        title = found.get("dashboard_title")
+        if title != asset.name:
+            return f"kept {asset}: the dashboard with that id is now titled {title!r}"
+        listed = api._request("GET", f"/api/v1/dashboard/{asset.id}/charts")
+        charts = [c.get("id") for c in (listed or {}).get("result") or []]
+        api.delete_dashboard(asset.id)
+        datasets: set[int] = set()
+        for chart_id in charts:
+            if not isinstance(chart_id, int):
+                continue
+            chart = (api.get_chart(chart_id) or {}).get("result") or {}
+            shown = [d.get("id") for d in chart.get("dashboards") or []]
+            if any(other != asset.id for other in shown):
+                continue
+            api.delete_chart(chart_id)
+            if isinstance(chart.get("datasource_id"), int):
+                datasets.add(chart["datasource_id"])
+        for dataset_id in sorted(datasets):
+            related = api._request(
+                "GET", f"/api/v1/dataset/{dataset_id}/related_objects"
+            )
+            left = ((related or {}).get("charts") or {}).get("count")
+            if left == 0:
+                api.delete_dataset(dataset_id)
+        return "deleted"
 
     def _model(self, asset: Asset) -> str:
         return self._each(

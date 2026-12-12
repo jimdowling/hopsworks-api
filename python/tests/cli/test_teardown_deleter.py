@@ -205,6 +205,95 @@ def test_a_versionless_pipeline_output_or_unsafe_path_is_not_an_owned_asset():
     assert [a.name for a in plan] == ["orders-*", "Resources/orders"]
 
 
+RAG_OUTPUTS = [
+    {"kind": "job", "name": "rag-papers-register-embedder"},
+    {"kind": "model", "name": "rag_papers_embedder", "version": 1},
+    {"kind": "feature_group", "name": "rag_papers_chunks", "version": 1},
+    {"kind": "deployment", "name": "ragpapers"},
+    {"kind": "app", "name": "rag-papers-app"},
+    {"kind": "environment", "name": "rag-papers-jobs-env"},
+    {"kind": "environment", "name": "python-agent-pipeline"},
+    {"kind": "dashboard", "name": "Answers by week", "id": 7},
+    {"kind": "notebook", "name": "scratch"},
+    {"kind": "model"},
+]
+
+
+def _kinds(assets):
+    return [(a.kind, a.name, a.version, a.id) for a in assets]
+
+
+def test_the_inventory_reads_what_a_build_recorded_as_outputs():
+    """A factory's build records what it created as a list of entries, each with its kind."""
+    found = teardown.inventory({"outputs": RAG_OUTPUTS}, "rag-papers")
+
+    assert _kinds(found) == [
+        ("app", "rag-papers-app", None, None),
+        ("dashboard", "Answers by week", None, 7),
+        ("deployment", "ragpapers", None, None),
+        ("job", "rag-papers-register-embedder", None, None),
+        ("job", "rag-papers-*", None, None),
+        ("model", "rag_papers_embedder", None, None),
+        ("feature group", "rag_papers_chunks", 1, None),
+        # A shared base environment keeps its own name, so only the system's clone goes.
+        ("environment", "rag-papers-jobs-env", None, None),
+        ("directory", "Resources/rag-papers", None, None),
+    ]
+
+
+def test_the_inventory_reads_outputs_recorded_by_kind():
+    """The other shape builds write: each kind with its entries, a name or a mapping."""
+    doc = {
+        "outputs": {
+            "jobs": [{"name": "tpch-pipeline"}, "tpch-dashboard"],
+            "feature_groups": [{"name": "tpch_share", "version": 1}],
+            "dashboards": [{"name": "TPC-H Q8", "id": 1}, {"name": "No id"}],
+        }
+    }
+
+    assert _kinds(teardown.inventory(doc, "tpch")) == [
+        ("dashboard", "TPC-H Q8", None, 1),
+        ("job", "tpch-pipeline", None, None),
+        ("job", "tpch-dashboard", None, None),
+        ("job", "tpch-*", None, None),
+        ("feature group", "tpch_share", 1, None),
+        ("directory", "Resources/tpch", None, None),
+    ]
+
+
+def test_an_output_whose_name_does_not_carry_the_slug_goes_only_if_the_system_made_it():
+    planned, kept = teardown.plan(
+        {"outputs": [{"kind": "model", "name": "embedder"}]}, "rag-papers", {}
+    )
+
+    assert kept == []
+    assert [str(a) for a in planned if a.kind == "model"] == [
+        "model embedder (if rag-papers made it)"
+    ]
+
+
+def test_an_output_another_system_records_too_is_kept():
+    other = {
+        "outputs": [
+            {"kind": "feature_group", "name": "rag_papers_chunks", "version": 1}
+        ]
+    }
+
+    planned, kept = teardown.plan(
+        {"outputs": RAG_OUTPUTS}, "rag-papers", {"search": other}
+    )
+
+    assert "kept feature group rag_papers_chunks v1: search names it too" in kept
+    assert not [a for a in planned if a.kind == "feature group"]
+
+
+def test_a_layers_outputs_are_not_read_as_a_builds():
+    """An analytics layer records tables and jobs under `outputs` in its own form, which its own delete reads."""
+    doc = {"layer": {"kind": "bronze"}, "outputs": {"jobs": [{"name": "other-job"}]}}
+
+    assert "other-job" not in [a.name for a in teardown.inventory(doc, "orders")]
+
+
 # endregion
 
 # region deleter
@@ -234,6 +323,76 @@ def test_a_deployment_is_deleted_by_force(project):
         "deleted"
     )
     deployment.delete.assert_called_once_with(force=True)
+
+
+DASHBOARD = teardown.Asset("dashboard", "Sales", id=7)
+
+
+def _superset(project, title="Sales", charts=(), datasets=None):
+    """A Superset with the dashboard 7 titled `title`; `charts` maps a chart id to the dashboard ids it is on and its dataset, `datasets` a dataset id to the charts left on it."""
+    api = project.get_superset_api.return_value
+    api.get_dashboard.return_value = {"result": {"id": 7, "dashboard_title": title}}
+    charts = dict(charts)
+    api.get_chart.side_effect = lambda chart_id: {
+        "result": {
+            "dashboards": [{"id": d} for d in charts[chart_id][0]],
+            "datasource_id": charts[chart_id][1],
+        }
+    }
+
+    def request(method, path):
+        if path == "/api/v1/dashboard/7/charts":
+            return {"result": [{"id": chart_id} for chart_id in charts]}
+        dataset_id = int(path.split("/")[4])
+        return {"charts": {"count": (datasets or {}).get(dataset_id, 0)}}
+
+    api._request.side_effect = request
+    return api
+
+
+def test_a_dashboard_goes_with_the_charts_and_datasets_only_it_uses(project):
+    api = _superset(
+        project,
+        charts={1: ([7], 11), 2: ([7, 9], 12), 3: ([7], 13)},
+        datasets={13: 1},
+    )
+
+    assert teardown.Deleter(project).delete(DASHBOARD) == "deleted"
+
+    api.delete_dashboard.assert_called_once_with(7)
+    # Chart 2 is on another dashboard too, and dataset 13 still has a chart on it.
+    assert [c.args[0] for c in api.delete_chart.call_args_list] == [1, 3]
+    assert [c.args[0] for c in api.delete_dataset.call_args_list] == [11]
+
+
+def test_a_dashboard_retitled_since_it_was_recorded_is_kept(project):
+    api = _superset(project, title="Finance")
+
+    outcome = teardown.Deleter(project).delete(DASHBOARD)
+
+    assert outcome == (
+        "kept dashboard Sales (id 7, with the charts and datasets only it uses): "
+        "the dashboard with that id is now titled 'Finance'"
+    )
+    api.delete_dashboard.assert_not_called()
+    api.delete_chart.assert_not_called()
+
+
+def test_a_dashboard_already_gone_is_gone(project):
+    project.get_superset_api.return_value.get_dashboard.side_effect = NOT_FOUND
+
+    assert teardown.Deleter(project).delete(DASHBOARD) == "gone"
+
+
+def test_a_superset_that_cannot_be_read_keeps_the_dashboard(project):
+    project.get_superset_api.return_value.get_dashboard.side_effect = (
+        requests.ConnectionError("no route to superset")
+    )
+
+    outcome = teardown.Deleter(project).delete(DASHBOARD)
+
+    assert outcome.startswith("kept dashboard Sales")
+    assert "Superset could not be read: no route to superset" in outcome
 
 
 @pytest.mark.parametrize(
