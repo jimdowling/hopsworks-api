@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Upload the runner, the dbt project and system.yaml to Resources/<slug>, then deploy every job
-# in system.yaml's outputs.jobs, or only those of the cadences named: ./deploy.sh [hourly|daily|weekly ...]
+# in system.yaml's outputs.jobs, or only those of the cadences named: bash deploy.sh [hourly|daily|weekly ...]
 # It sets no schedule: that comes after the backfill.
 set -euo pipefail
 cd "$(dirname "$0")"

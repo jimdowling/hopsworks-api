@@ -653,6 +653,24 @@ def _create_bronze(cwd: Path, answers: dict) -> Path:
     doc["freshness"] = {
         "max_age_hours": {c: FRESHNESS_HOURS[c] for c in generator["cadences"]}
     }
+    # A generator may come with metrics over the tables it writes and a dashboard of them,
+    # each built in a phase of its own once the backfill has written the tables.
+    added = {}
+    if generator.get("semantic"):
+        name = answers["slug"].replace("-", "_")
+        doc["semantic_project"] = {"name": name, **generator["semantic"]}
+        doc["reconcile"] = generator.get("reconcile") or {}
+        added["semantic"] = {"status": "pending"}
+    if generator.get("dashboard"):
+        doc["dashboard"] = generator["dashboard"]
+        added["dashboard"] = {"status": "pending"}
+    phases = doc["phases"]
+    doc["phases"] = {
+        "code": phases["code"],
+        "backfill": phases["backfill"],
+        **added,
+        **{k: v for k, v in phases.items() if k not in ("code", "backfill")},
+    }
     _write(target, doc)
     return target
 
@@ -1063,7 +1081,7 @@ def semantic_outputs(doc: dict) -> dict[tuple[str, str], dict]:
     if "layer" not in doc:
         return {}
     kind = _kind(doc)
-    if kind not in {"silver", "gold", "semantic"}:
+    if kind not in {"bronze", "silver", "gold", "semantic"}:
         return {}
     entries = (doc.get("marts") or []) if kind == "gold" else [doc.get("outputs") or {}]
     services = {}
@@ -1303,11 +1321,18 @@ def delete_assets(
 
 
 def _delete_dashboards(project: Any, doc: dict) -> None:
-    """Delete the Superset dashboards a gold layer's marts record, by id; one retitled since, or a Superset that cannot be read, keeps it and says so."""
+    """Delete the Superset dashboards a layer records, by id: a gold layer's marts', any other layer's in `outputs`.
+
+    One retitled since, or a Superset that cannot be read, keeps it and says so.
+    """
     from hopsworks.cli import teardown
 
-    for mart in doc.get("marts") or []:
-        for record in mart.get("dashboards") or []:
+    if _kind(doc) == "gold":
+        holders = doc.get("marts") or []
+    else:
+        holders = [doc.get("outputs") or {}]
+    for holder in holders:
+        for record in holder.get("dashboards") or []:
             if not isinstance(record, dict) or not isinstance(record.get("id"), int):
                 continue
             name = str(record.get("name"))

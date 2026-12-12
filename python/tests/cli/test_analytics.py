@@ -691,6 +691,30 @@ def test_delete_gold_deletes_the_dashboards_its_marts_record(tmp_path, monkeypat
     assert events[-1] == "entry"
 
 
+def test_delete_bronze_deletes_the_dashboard_it_records(tmp_path, monkeypatch):
+    bronze = {
+        "layer": {"kind": "bronze"},
+        "outputs": {
+            "tables": [{"name": "clicks", "cadence": "hourly"}],
+            "jobs": [{"name": "l-hourly", "cadence": "hourly"}],
+            "dashboards": [{"name": "L: traffic, conversion and sales", "id": 6}],
+        },
+    }
+    target = _layer_dir(tmp_path, bronze)
+    asked = []
+    monkeypatch.setattr(
+        teardown.Deleter,
+        "_dashboard",
+        lambda self, asset: asked.append((asset.name, asset.id)) or "deleted",
+    )
+
+    done, events = _delete(monkeypatch, target, {}, ["--assets"])
+
+    assert done.exit_code == 0, done.output
+    assert asked == [("L: traffic, conversion and sales", 6)]
+    assert events == ["job l-hourly", "fg clicks", "entry"]
+
+
 def test_a_refused_gold_delete_keeps_its_dashboards(tmp_path, monkeypatch):
     doc = {
         **GOLD,
@@ -1071,6 +1095,9 @@ def test_bronze_copies_the_generator_and_records_its_tables_and_jobs(
         "clickstream_products",
         "clickstream_orders",
         "clickstream_clicks",
+        "clickstream_fct_sessions",
+        "clickstream_fct_product_activity",
+        "clickstream_fct_order_lines",
     ]
     assert {c: v["args"] for c, v in doc["schedule"]["cadences"].items()} == {
         "hourly": "--mode clicks",
@@ -1082,6 +1109,51 @@ def test_bronze_copies_the_generator_and_records_its_tables_and_jobs(
     assert (target / "tests" / "test_clickstream.py").is_file()
     assert not (target / "bronze.yaml").exists()
     assert "hops factory launch -- '/hops-bronze clickstream-bronze'" in done.output
+
+
+def test_bronze_records_the_metrics_and_the_dashboard_its_generator_has(
+    tmp_path, monkeypatch
+):
+    _created(tmp_path, monkeypatch, "bronze", BRONZE_ANSWERS)
+    target = tmp_path / "hops-clickstream" / "clickstream-bronze"
+    doc = _doc(target)
+    assert doc["semantic_project"] == {
+        "name": "clickstream_bronze",
+        "path": "dbt",
+        "time_spine": {"start": "2020-01-01", "end": "2030-12-31"},
+    }
+    assert doc["dashboard"] == {"program": "clickstream_dashboard.py"}
+    assert set(doc["reconcile"]) >= {"revenue", "sessions"}
+    # Both are built from the tables the backfill writes, before the jobs are scheduled.
+    assert list(doc["phases"]) == [
+        "code",
+        "backfill",
+        "semantic",
+        "dashboard",
+        "schedule",
+        "verify",
+    ]
+    assert (target / "dbt" / "models" / "clickstream.yml").is_file()
+    assert (target / "clickstream_dashboard.py").is_file()
+
+
+def test_bronze_without_metrics_has_only_its_own_phases(tmp_path, monkeypatch):
+    plain = tmp_path / "plain_bronze"
+    shutil.copytree(analytics.REFERENCES / "clickstream_bronze", plain)
+    blueprint = yaml.safe_load((plain / "bronze.yaml").read_text(encoding="utf-8"))
+    for key in ("semantic", "dashboard", "reconcile"):
+        blueprint.pop(key)
+    (plain / "bronze.yaml").write_text(yaml.safe_dump(blueprint), encoding="utf-8")
+    monkeypatch.setattr(analytics, "REFERENCES", tmp_path)
+    _created(
+        tmp_path,
+        monkeypatch,
+        "bronze",
+        {**BRONZE_ANSWERS, "reference_code": "plain_bronze"},
+    )
+    doc = _doc(tmp_path / "hops-clickstream" / "clickstream-bronze")
+    assert list(doc["phases"]) == ["code", "backfill", "schedule", "verify"]
+    assert not doc["semantic_project"] and not doc["dashboard"]
 
 
 def test_bronze_refuses_a_generator_the_references_do_not_hold(tmp_path, monkeypatch):
@@ -1855,8 +1927,9 @@ CHURN_PROJECT = {"semantic_project": {"name": "churn", "id": 12, "created": True
             },
             [9, 12],
         ),
+        ({"layer": {"kind": "bronze"}, "outputs": SALES_PROJECT}, [9]),
     ],
-    ids=["silver", "gold"],
+    ids=["silver", "gold", "bronze"],
 )
 def test_full_cleanup_deletes_each_recorded_semantic_project(
     monkeypatch, recorded, deleted

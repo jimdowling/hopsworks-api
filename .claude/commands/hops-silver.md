@@ -85,7 +85,7 @@ The Terminal has no dbt; run them, from the layer's directory, with `uv run --no
 
 ### backfill
 
-Deploy one job per cadence (`./deploy.sh` for dbt: it uploads the program, `dbt/` and `system.yaml` and deploys the jobs in `outputs.jobs`), run each once without a window, slowest cadence first (`hops job run <slug>-silver-<cadence> --wait`; before it is scheduled the run gets no window), and check each silver table: row count against its sources, no duplicate primary key (and `event_time` with `history: full`), no nulls in key columns, the rejects counted, and its parents (`hops fg lineage <name>`).
+Deploy one job per cadence (`bash deploy.sh` for dbt: it uploads the program, `dbt/` and `system.yaml` and deploys the jobs in `outputs.jobs`), run each once without a window, slowest cadence first (`hops job run <slug>-silver-<cadence> --wait`; before it is scheduled the run gets no window), and check each silver table: row count against its sources, no duplicate primary key (and `event_time` with `history: full`), no nulls in key columns, the rejects counted, and its parents (`hops fg lineage <name>`).
 Fix and rerun until the checks pass; record the counts in `outputs`.
 
 ### schedule
