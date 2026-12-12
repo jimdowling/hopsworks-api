@@ -1135,6 +1135,15 @@ def test_bronze_records_the_metrics_and_the_dashboard_its_generator_has(
     ]
     assert (target / "dbt" / "models" / "clickstream.yml").is_file()
     assert (target / "clickstream_dashboard.py").is_file()
+    # The layer's own tests read its system.yaml, which has no bronze.yaml beside it.
+    done = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-c", os.devnull, "--rootdir", "."]
+        + ["-p", "no:cacheprovider", "tests/test_semantic.py", "-k", "not shop"],
+        cwd=target,
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
 
 
 def test_bronze_without_metrics_has_only_its_own_phases(tmp_path, monkeypatch):

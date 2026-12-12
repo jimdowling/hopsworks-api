@@ -26,6 +26,8 @@ cs = _load("clickstream")
 dash = _load("clickstream_dashboard")
 END = datetime(2026, 10, 7)
 SEMANTIC = yaml.safe_load((LAYER / "dbt/models/clickstream.yml").read_text())
+# The reference keeps its tables and reconcile checks in bronze.yaml, a layer built from it in system.yaml.
+SPEC = next(p for p in (LAYER / "bronze.yaml", LAYER / "system.yaml") if p.exists())
 
 
 @pytest.fixture(scope="module")
@@ -119,7 +121,7 @@ def test_every_model_reads_a_fact_table_with_the_columns_it_names():
 
 
 def _blueprint_tables():
-    return [t["name"] for t in yaml.safe_load((LAYER / "bronze.yaml").read_text())["tables"]]
+    return [t["name"] for t in yaml.safe_load(SPEC.read_text())["tables"]]
 
 
 def _group_bys() -> set[str]:
@@ -140,7 +142,7 @@ def test_the_dashboard_charts_metrics_and_group_bys_the_semantic_layer_defines()
 
 
 def test_the_reconciled_metrics_exist():
-    reconcile = yaml.safe_load((LAYER / "bronze.yaml").read_text())["reconcile"]
+    reconcile = yaml.safe_load(SPEC.read_text())["reconcile"]
     assert set(reconcile) <= {m["name"] for m in SEMANTIC["metrics"]}
 
 
