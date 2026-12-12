@@ -483,6 +483,19 @@ def test_schedule_in_json_mode_prints_the_stored_schedule(ingest):
     assert stored["maxCatchupRuns"] == 3
 
 
+def test_schedule_says_when_the_job_first_runs(ingest):
+    ingest._job_api._schedule_job.side_effect = lambda name, body: (
+        JobSchedule.from_response_json(
+            {**body, "nextExecutionDateTime": NEW_YEAR_MS + 3600 * 1000}
+        )
+    )
+    result = _invoke(
+        "schedule", "ingest", "@hourly", "--start-time", "2026-01-01T00:00:00"
+    )
+    assert result.exit_code == 0, result.output
+    assert "First run: 2026-01-01 01:00:00 UTC" in result.output
+
+
 def test_schedule_reports_a_failure(ingest):
     ingest._job_api._schedule_job.side_effect = RuntimeError("invalid cron")
     result = _invoke("schedule", "ingest", "nonsense")
@@ -496,6 +509,7 @@ def _scheduled(job_api) -> Job:
             "startDateTime": NEW_YEAR_MS,
             "enabled": True,
             "cronExpression": "0 0 0 * * ?",
+            "nextExecutionDateTime": NEW_YEAR_MS + 24 * 3600 * 1000,
         }
     )
     job_api.get_job.return_value = job
@@ -520,6 +534,7 @@ def test_schedule_info_shows_the_schedule(job_api):
     assert result.exit_code == 0, result.output
     assert "0 0 0 * * ?" in result.output
     assert "True" in result.output
+    assert "2026-01-02 00:00:00 UTC" in result.output
 
 
 def test_schedule_info_shows_the_schedule_as_json(job_api):

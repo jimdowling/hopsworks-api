@@ -774,7 +774,8 @@ def _expand_cron_alias(cron: str) -> str:
 @click.option(
     "--start-time",
     type=_UTC_DATETIME,
-    help="ISO timestamp for the first trigger (e.g. 2026-04-26T09:00:00).",
+    help="ISO timestamp in UTC. The first run is the first time the cron fires after it, "
+    "not at it: an hourly job started from 09:00:00 first runs at 10:00, for 09:00 to 10:00.",
 )
 @click.option(
     "--end-time",
@@ -853,7 +854,7 @@ def job_schedule(
         name: Job name.
         cron: Quartz cron expression, or a shorthand (@hourly, @daily,
             @midnight, @weekly, @monthly, @yearly).
-        start_time: ISO timestamp for the first trigger.
+        start_time: The first run is the first time the cron fires after it, not at it.
         end_time: ISO timestamp for the last trigger.
         start_offset_seconds: Per-fire offset for ``HOPS_START_TIME``.
         end_offset_seconds: Per-fire offset for ``HOPS_END_TIME``.
@@ -877,8 +878,14 @@ def job_schedule(
     except Exception as exc:  # noqa: BLE001
         raise click.ClickException(f"Schedule failed: {exc}") from exc
     output.success("✓ Scheduled %s (%s)", name, cron)
+    if schedule is not None and schedule.next_execution_date_time:
+        output.info("First run: %s", _utc(schedule.next_execution_date_time))
     if output.JSON_MODE:
         output.print_json(_schedule_to_dict(schedule))
+
+
+def _utc(when: datetime | None) -> str:
+    return f"{when:%Y-%m-%d %H:%M:%S} UTC" if when else "-"
 
 
 @job_group.command("schedule-info")
@@ -901,6 +908,7 @@ def job_schedule_info(ctx: click.Context, name: str) -> None:
         return
     rows = [
         ["Cron", getattr(schedule, "cron_expression", "-")],
+        ["Next run", _utc(schedule.next_execution_date_time)],
         ["Start", getattr(schedule, "start_date_time", "-")],
         ["End", getattr(schedule, "end_date_time", "-")],
         ["Enabled", getattr(schedule, "enabled", "-")],

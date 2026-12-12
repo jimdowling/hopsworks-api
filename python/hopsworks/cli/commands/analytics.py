@@ -51,6 +51,8 @@ REFERENCES = (
     / "references"
 )
 TEMPLATE = REFERENCES / "silver_template"
+# The job runner, dbt project and test harness of a silver layer built with dbt.
+SILVER_DBT = REFERENCES / "silver_dbt"
 GOLD_TEMPLATE = REFERENCES / "gold_template"
 BRONZE_TEMPLATE = REFERENCES / "bronze_template"
 SEMANTIC_TEMPLATE = REFERENCES / "semantic_template"
@@ -462,7 +464,13 @@ def _create(cwd: Path, answers: dict) -> Path:
     """Copy the silver template into ``cwd/<slug>`` and write the answers into its system.yaml."""
     repo = _repo_dir(cwd, answers, "silver")
     fresh = not repo.exists()
-    target, doc = _copy_template(repo, answers["slug"], TEMPLATE)
+    engine = answers.get("engine", "dbt_trino")
+    target, doc = _copy_template(
+        repo,
+        answers["slug"],
+        TEMPLATE,
+        reference=SILVER_DBT if engine == "dbt_trino" else None,
+    )
     doc["layer"]["repo"] = _layer_repo(repo, answers)
     _trust_new(repo, answers, fresh)
     cadence = answers.get("cadence", "daily")
@@ -483,7 +491,7 @@ def _create(cwd: Path, answers: dict) -> Path:
     ]
     doc["tasks"] = list(answers.get("tasks") or [])
     doc["extra_tasks"] = answers.get("extra_tasks", "")
-    doc["engine"] = answers.get("engine", "dbt_trino")
+    doc["engine"] = engine
     doc["schedule"] = {"cadence": cadence, "catchup": True, "cadences": {}}
     doc["history"] = answers.get("history", "full")
     doc["deletes"] = answers.get("deletes", "ignore")

@@ -71,26 +71,36 @@ Write it all to `outputs` (versions 1) before any code, and show the design as a
 
 ### code
 
-Write one program that every job runs, taking `--cadence <cadence>` to build only that cadence's tables from their sources. For `dbt_trino`, a dbt project in `dbt/` (ephemeral models, `sources.yml` over the bronze tables, mapping models, data tests for `validate`) and a runner `run_silver.py` that passes `HOPS_START_TIME`/`HOPS_END_TIME` as dbt vars when set, runs `dbt build`, executes each compiled model on Trino and inserts the rows into its silver feature group (hops-dbt, Landing the model output); for `pyspark`, `silver.py` reading each source with `fg.read()` and inserting each table.
-Create every silver feature group with `get_or_create_feature_group` (Delta, offline, `statistics_config=False` so an insert from a Python job starts no Spark statistics job, primary key as designed, `event_time` only with `history: full`, `partition_key` as decided, `parents=` the bronze feature groups it reads, a description, a description per feature) in the program, so the first run creates it.
+One program runs in every job, taking `--cadence <cadence>` to build only that cadence's tables from their sources.
+For `dbt_trino` it is there already: `run_silver.py`, `deploy.sh`, `dbt/` (its project, profiles, and the macros of `macros/silver.sql`: `window_filter`, `clean`, `matches`, `record_json`, `reject_key`, the `unique_combination` test) and `tests/conftest.py` with `tests/test_runner.py`, all tested, so read `run_silver.py`'s docstring rather than writing a runner.
+It does everything below from `system.yaml`: each table in `outputs.tables` needs `name`, `version`, `sources`, `primary_key`, `description`, `columns` (`name`, `type`, `description`), and with `history: full` its `event_time`, with partitioning its `partition_key` (a list); each rejects table `name`, `version`, `table`, `sources`; each source its `schema` as Trino names the types; each job `name`, `cadence`, `tables` in the order to write them.
+You write `dbt/models/`: `sources.yml` over the bronze tables, mapping models, and in `models/silver/` one model per table with that table's name, `{{ config(tags=['<cadence>']) }}` and its columns, one per rejects table (`reject_key`, `reject_reason`, `record`, `arrival_ts`), with `deletes: propagate` a `<table>_deletes` of the keys to remove, and `schema.yml` with the data tests of `validate`.
+Change the runner only when a task needs code it does not have, and say so in `decisions`.
+For `pyspark`, write `silver.py` reading each source with `fg.read()` and inserting each table.
+Every silver feature group is created with `get_or_create_feature_group` (Delta, offline, `statistics_config=False` so an insert from a Python job starts no Spark statistics job, primary key as designed, `event_time` only with `history: full`, `partition_key` as decided, `parents=` the bronze feature groups it reads, a description, a description per feature) in the program, so the first run creates it.
 Implement the settings (hops-analytics, The layer's settings): the read window starts `late_data.lookback` before `HOPS_START_TIME` (`interval` is the job's own cadence: 1 hour, 1 day or 7 days); the bronze schemas are checked against the recorded ones first (`schema_changes`); rejected rows are counted and the run fails above `quality.max_reject_pct` before silver is written; deletes are propagated when `deletes: propagate`.
 The program logs its window, the rows read, written and rejected per table, and each check's result.
-Write unit tests in `tests/` (DuckDB over sample rows for the dbt SQL, pandas or local Spark for PySpark) for every task, and run them.
+Write unit tests in `tests/` for every task, and run them: for dbt, sample rows in `tests/sample.py` and tests of the tables that `conftest.py`'s `full` and `models` fixtures build from them on DuckDB; for PySpark, pandas or local Spark.
+The Terminal has no dbt; run them, from the layer's directory, with `uv run --no-project --python 3.13 --with dbt-duckdb,pandas,pyarrow,pytest,pyyaml python -m pytest -q -p no:cacheprovider tests`.
 
 ### backfill
 
-Deploy one job per cadence (`hops job deploy <slug>-silver-<cadence> run_silver.py --env dbt-pipeline --args "--cadence <cadence>"`, uploading the dbt project with `hops files upload --overwrite`), run each once without a window, slowest cadence first (`hops job run <slug>-silver-<cadence> --wait`; before it is scheduled the run gets no window), and check each silver table: row count against its sources, no duplicate primary key (and `event_time` with `history: full`), no nulls in key columns, the rejects counted, and its parents (`hops fg lineage <name>`).
+Deploy one job per cadence (`./deploy.sh` for dbt: it uploads the program, `dbt/` and `system.yaml` and deploys the jobs in `outputs.jobs`), run each once without a window, slowest cadence first (`hops job run <slug>-silver-<cadence> --wait`; before it is scheduled the run gets no window), and check each silver table: row count against its sources, no duplicate primary key (and `event_time` with `history: full`), no nulls in key columns, the rejects counted, and its parents (`hops fg lineage <name>`).
 Fix and rerun until the checks pass; record the counts in `outputs`.
 
 ### schedule
 
-Schedule each job with catch-up (`hops job schedule <slug>-silver-<cadence> "<schedule.cadences.<cadence>.cron>" --start-time <end of the backfill> --catchup --max-catchup-runs <its max_catchup_runs>`), so the windows continue from the backfill and missed ones are replayed.
+Schedule each job with catch-up (`hops job schedule <slug>-silver-<cadence> "<schedule.cadences.<cadence>.cron>" --start-time <when the backfill started> --catchup --max-catchup-runs <its max_catchup_runs>`), so the windows continue from the backfill and missed ones are replayed.
+The start time is the time that job's backfill run started, not rounded: the first run is the first time the cron fires after it, for the cron interval that ends then, so rows that arrived during the backfill are in it.
+The command prints that first run; record it, with its window, in `outputs.jobs`.
 With `quality.alert_on_failure`, create a failure alert on each job (`hops alert job create <slug>-silver-<cadence> --receiver <receiver> --status failed --severity critical`; `hops alert receiver list` for the receiver, asking which one when there are several, and recording it).
 Tag every silver and rejects feature group `analytics_table` with `{"layer": "silver", "lifecycle": "<layer.lifecycle>"}` (`hops fg add-tag <name> analytics_table --value '...'`).
 
 ### verify
 
 For each job, run one window of its cadence (`hops job run <slug>-silver-<cadence> --start-time <t0> --end-time <t1> --wait`) over a stretch of bronze arrivals, check that only that window's rows were read (the job's log states its window and row counts), that a second run of the same window leaves every silver table unchanged, and that the tags are set.
+Jobs of different cadences write different tables, so run them at the same time, in the background.
+`select count(*), to_hex(checksum(row(<columns>))) from <table>` is the same before and after a run that changed nothing.
 Run `hops factory system status <slug>` and fix anything it flags.
 **Semantic layer.**
 If the dbt project in `dbt/` contains `semantic_models:`, register and test `<layer>_silver` as described in the Semantic layer section of **hops-analytics** `references/gold-marts.md`.

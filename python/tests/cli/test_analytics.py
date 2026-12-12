@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -237,6 +241,78 @@ def test_silver_records_the_settings_with_their_defaults(tmp_path, monkeypatch):
     # Stale after a missed run plus slack, per cadence.
     assert doc["freshness"] == {"max_age_hours": {"hourly": 2, "daily": 26}}
     assert doc["schedule"]["catchup"] is True
+
+
+def _files(layer):
+    return {p.relative_to(layer).as_posix() for p in layer.rglob("*") if p.is_file()}
+
+
+def test_a_dbt_silver_layer_starts_with_a_runner_that_passes_its_tests(
+    tmp_path, monkeypatch
+):
+    assert _silver(tmp_path, monkeypatch, ANSWERS, []).exit_code == 0
+    layer = tmp_path / "hops-customers" / "customers-silver"
+    assert _files(layer) >= {
+        "run_silver.py",
+        "deploy.sh",
+        "dbt/dbt_project.yml",
+        "dbt/profiles.yml",
+        "dbt/macros/hopsworks.sql",
+        "dbt/macros/silver.sql",
+        "tests/conftest.py",
+        "tests/test_runner.py",
+    }
+    assert os.access(layer / "deploy.sh", os.X_OK)
+    done = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-c", os.devnull, "--rootdir", "."]
+        + ["-p", "no:cacheprovider", "tests/test_runner.py"],
+        cwd=layer,
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_a_pyspark_silver_layer_has_no_dbt_files(tmp_path, monkeypatch):
+    answers = {**ANSWERS, "engine": "pyspark"}
+    assert _silver(tmp_path, monkeypatch, answers, []).exit_code == 0
+    layer = tmp_path / "hops-customers" / "customers-silver"
+    assert _files(layer) == {"system.yaml", "AGENTS.md", ".gitignore"}
+
+
+def test_the_silver_deploy_script_deploys_the_jobs_the_record_lists(tmp_path):
+    layer = tmp_path / "shop-silver"
+    shutil.copytree(analytics.SILVER_DBT, layer)
+    jobs = [
+        {"name": "shop-silver-hourly", "cadence": "hourly", "tables": ["a"]},
+        {"name": "shop-silver-daily", "cadence": "daily", "tables": ["b"]},
+    ]
+    (layer / "system.yaml").write_text(yaml.safe_dump({"outputs": {"jobs": jobs}}))
+    (layer / "dbt" / "target").mkdir()
+    uploads = tmp_path / "resources"
+    script = layer / "deploy.sh"
+    text = script.read_text(encoding="utf-8")
+    script.write_text(text.replace("/hopsfs/Resources", str(uploads)), encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    hops = bin_dir / "hops"
+    hops.write_text(f'#!/bin/bash\necho "$@" >> {tmp_path}/calls\n')
+    hops.chmod(0o755)
+    # The script's python3 needs PyYAML, as the Terminal's has.
+    (bin_dir / "python3").symlink_to(sys.executable)
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+
+    subprocess.run([str(script)], env=env, check=True)
+    calls = (tmp_path / "calls").read_text().splitlines()
+    assert [c.split()[2] for c in calls] == ["shop-silver-hourly", "shop-silver-daily"]
+    assert f"--args --cadence hourly --code-dir {uploads}/shop-silver" in calls[0]
+    uploaded = _files(uploads / "shop-silver")
+    assert {"run_silver.py", "system.yaml", "dbt/macros/silver.sql"} <= uploaded
+    assert not (uploads / "shop-silver" / "dbt" / "target").exists()
+
+    (tmp_path / "calls").unlink()
+    subprocess.run([str(script), "daily"], env=env, check=True)
+    assert (tmp_path / "calls").read_text().split()[2] == "shop-silver-daily"
 
 
 def test_silver_settings_not_answered_are_the_factory_forms_defaults(

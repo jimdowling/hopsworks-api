@@ -77,6 +77,7 @@ Additional tasks the user writes in free text (for example "anonymize the email 
 ## The engine
 
 - **dbt on Trino** is the default, and is used whenever every task can be written in SQL, which all the tasks above can.
+  Such a layer starts with its runner, `run_silver.py`, its deploy script and its test harness (`references/silver_dbt/`), all driven by `system.yaml`; the build writes the models.
   dbt compiles ephemeral models; the runner executes the compiled SQL for the job's window on Trino and writes the rows to the silver feature group through the feature group API, so the table is materialized with its schema, statistics and lineage (**hops-dbt**).
 - **PySpark** when a task needs code SQL cannot express well: fuzzy entity matching, a Python library (address parsing, language detection), a model, or bronze volumes Trino cannot process in one window.
   The job reads the bronze feature groups with `fg.read()` (the window applies itself, below) and inserts into the silver feature group (**hops-spark**).
@@ -100,12 +101,12 @@ The job processes only the bronze rows whose arrival column falls in `[HOPS_STAR
 - The arrival column is the bronze feature group's `event_time`, or a load timestamp the ingestion writes; the build records it per source in `system.yaml` `sources[].arrival_column`.
   A bronze table with neither cannot be processed incrementally: ask the user which column marks arrival, or whether the table is small enough to reprocess in full each run, and record the answer.
 - **PySpark:** `fg.read()` on a feature group with an `event_time` defaults its `start_time` and `end_time` to the two variables, so the read is already the window.
-- **dbt:** the model filters on the variables, which the runner passes as dbt vars:
-  `where {{ arrival }} >= from_iso8601_timestamp('{{ var("start_time") }}') and {{ arrival }} < from_iso8601_timestamp('{{ var("end_time") }}')`.
+- **dbt:** the model filters with `{{ window_filter('<arrival column>') }}`, a macro of the layer's `dbt/macros/silver.sql`, on the window the runner passes as dbt vars, its lookback included.
   Without the variables (the build's first run, before the job is scheduled) the filter is left out and the whole bronze history is processed; after that, a backfill reprocesses it (`hops job run <job> --start-time 1970-01-01 --end-time <now> --wait` for each job).
 - The silver feature group's primary key is the business key; with `history: full` its `event_time` is the record's own time, and the merge is on both; with `history: latest` it has none, and the merge is on the key. Either way a replayed window is idempotent.
 
-Order: deploy the job, run it once without a window to backfill the whole bronze history, then schedule it (`hops job schedule <job> "<cron>"`) with a start time at the end of that backfill, so the first scheduled window starts where the backfill ended.
+Order: deploy the job, run it once without a window to backfill the whole bronze history, then schedule it (`hops job schedule <job> "<cron>"`) with the time that backfill started as `--start-time`, so the first scheduled window has the rows that arrived while it ran.
+The first run is the first time the cron fires after the start time, not at it.
 
 ## The layer's settings
 
