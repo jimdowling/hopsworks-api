@@ -414,13 +414,14 @@ hops app url customer-lookup
 **Smoke tests** go to the app itself, not the proxy URL, which needs a browser
 session (an API key gets a 401). `--start` returning `serving=yes` means the
 readiness probe on `/health` passed. In a Hopsworks terminal, whose `kubectl`
-reaches the project namespace, then call the page and each API route the
-description implies:
+reads the project namespace, then call the page and each API route the
+description implies at the pod's own address (a terminal refuses
+`kubectl port-forward` and `kubectl exec`):
 
 ```bash
-POD=$(kubectl get pods -o name | grep customer-lookup)
-kubectl port-forward "$POD" 18080:8080 &
-curl -s localhost:18080/health; curl -s localhost:18080/ | head; curl -s localhost:18080/api/top
+POD=$(kubectl get pods -o name | grep customer-lookup | head -1)
+B=http://$(kubectl get "$POD" -o jsonpath='{.status.podIP}'):8080    # the app's port
+curl -s $B/health; curl -s $B/ | head; curl -s $B/api/top
 ```
 
 From an external client without `kubectl`, the readiness probe is the smoke

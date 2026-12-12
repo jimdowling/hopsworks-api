@@ -2134,3 +2134,15 @@ def test_the_template_metrics_handle_ties_and_probabilities():
     assert evaluate.roc_auc([1, 0, 1, 0], [0.9, 0.5, 0.1, 0.3]) == 0.5
     assert evaluate.accuracy([0, 1], [0.1, 0.9]) == 1.0
     assert evaluate.accuracy(["a", "b"], ["a", "c"]) == 0.5
+
+
+def test_an_app_is_smoke_tested_at_its_pod_not_through_a_port_forward():
+    """A Hopsworks terminal refuses `kubectl port-forward`, so no guide may tell a build to use one."""
+    skill = (SKILLS / "dashboards" / "hops-app" / "SKILL.md").read_text(
+        encoding="utf-8"
+    )
+    builder = (TEMPLATES / "hops-app-builder.md").read_text(encoding="utf-8")
+    for text in (skill, builder):
+        assert "{.status.podIP}" in text
+        assert 'kubectl port-forward "$POD"' not in text
+        assert "through `kubectl port-forward`" not in text
