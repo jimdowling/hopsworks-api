@@ -138,6 +138,7 @@ ORDER = [
     "data source",
     "shared environment",
     "environment",
+    "factory",
     "directory",
 ]
 # What system.yaml records as the system's own, so their names need not carry the slug.
@@ -207,6 +208,8 @@ _OUTPUT_KINDS = {
     "agents": "deployment",
     "environment": "environment",
     "environments": "environment",
+    "factory": "factory",
+    "factories": "factory",
     "feature_group": "feature group",
     "feature_groups": "feature group",
     "feature group": "feature group",
@@ -1075,6 +1078,28 @@ class Deleter:
             left = ((related or {}).get("charts") or {}).get("count")
             if left == 0:
                 api.delete_dataset(dataset_id)
+        return "deleted"
+
+    def _factory(self, asset: Asset) -> str:
+        """Delete the project factory the system published, unless a system built with it is left."""
+        from hopsworks_common.core import factory_api
+
+        try:
+            found = factory_api._get(asset.name) or {}
+        except Exception as exc:
+            if _missing(exc):
+                return "gone"
+            raise
+        if found.get("builtin"):
+            return f"kept {asset}: it is built in"
+        if asset.owned_by and not _names(asset.owned_by).search(
+            found.get("description") or ""
+        ):
+            return f"kept {asset}: not created by {asset.owned_by}"
+        built = found.get("systems") or 0
+        if built:
+            return f"kept {asset}: {built} system{'' if built == 1 else 's'} built with it {'is' if built == 1 else 'are'} left"
+        factory_api._delete(asset.name)
         return "deleted"
 
     def _model(self, asset: Asset) -> str:

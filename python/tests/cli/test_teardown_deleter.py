@@ -325,6 +325,64 @@ def test_a_deployment_is_deleted_by_force(project):
     deployment.delete.assert_called_once_with(force=True)
 
 
+FACTORY = teardown.Asset("factory", "churn-models")
+
+
+def test_the_inventory_names_the_factory_a_build_published():
+    doc = {"outputs": {"factories": [{"name": "churn-models", "version": 1}]}}
+
+    assert FACTORY in teardown.inventory(doc, "churn-models")
+
+
+@pytest.mark.parametrize(
+    ("found", "owned_by", "outcome", "deleted"),
+    [
+        ({"systems": 0}, None, "deleted", True),
+        (
+            {"systems": 2},
+            None,
+            "kept factory churn-models: 2 systems built with it are left",
+            False,
+        ),
+        ({"builtin": True}, None, "kept factory churn-models: it is built in", False),
+        (
+            {"systems": 0, "description": "Made by churn-kit."},
+            "churn-kit",
+            "deleted",
+            True,
+        ),
+        (
+            {"systems": 0, "description": "Another team's."},
+            "churn-kit",
+            "kept factory churn-models (if churn-kit made it): not created by churn-kit",
+            False,
+        ),
+    ],
+)
+def test_a_published_factory_goes_once_no_system_is_built_with_it(
+    project, monkeypatch, found, owned_by, outcome, deleted
+):
+    from hopsworks_common.core import factory_api
+
+    gone = []
+    monkeypatch.setattr(factory_api, "_get", lambda name: {"name": name, **found})
+    monkeypatch.setattr(factory_api, "_delete", gone.append)
+
+    asset = teardown.Asset("factory", "churn-models", owned_by=owned_by)
+    assert teardown.Deleter(project).delete(asset) == outcome
+    assert gone == (["churn-models"] if deleted else [])
+
+
+def test_a_published_factory_already_gone_is_gone(project, monkeypatch):
+    from hopsworks_common.core import factory_api
+
+    def missing(name):
+        raise NOT_FOUND
+
+    monkeypatch.setattr(factory_api, "_get", missing)
+    assert teardown.Deleter(project).delete(FACTORY) == "gone"
+
+
 DASHBOARD = teardown.Asset("dashboard", "Sales", id=7)
 
 
