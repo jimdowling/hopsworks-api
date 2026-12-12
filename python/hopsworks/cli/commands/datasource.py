@@ -539,9 +539,10 @@ class _Opt:
 
     ``kind`` is ``str``, ``int``, ``flag`` (sent only when set), ``bool`` (an
     on/off pair, sent only when either is given), ``args`` (repeatable
-    ``key=value``, sent as the connector's argument list), ``file`` (a local
-    file whose text is sent, so a key never has to be pasted) or ``path`` (a
-    local file the spec's ``prepare`` handles, not sent as a field).
+    ``key=value``, sent as the connector's argument list), ``list`` (a
+    comma-separated value, sent as a list of its trimmed, non-empty items),
+    ``file`` (a local file whose text is sent, so a key never has to be pasted)
+    or ``path`` (a local file the spec's ``prepare`` handles, not sent as a field).
     A ``secret`` option also reads ``HOPSWORKS_DS_<CONNECTOR>_<OPTION>`` and
     accepts ``-`` for stdin, so the value never has to be an argument.
     """
@@ -749,30 +750,67 @@ _CRM_NEEDS = {
         "--refresh-token",
     ),
     "SHOPIFY": ("--shop-url",),
+    "ZENDESK": ("--subdomain", "--api-key"),
+    "SERVICENOW": ("--instance",),
+    "STRIPE": ("--api-key",),
+    "SLACK": ("--api-key",),
 }
 # Shopify takes a private app password, or an app's client ID and secret (a token is
 # minted at each run).
 _SHOPIFY_AUTH = ("--private-app-password", "--client-id", "--client-secret")
+# What each --auth-method needs; the first is the default the backend stores when
+# none is sent, and the flags of the type's other methods are refused.
+_CRM_AUTH_NEEDS = {
+    "ZENDESK": {"API_TOKEN": ("--email",), "OAUTH_TOKEN": ()},
+    "SERVICENOW": {
+        "BASIC": ("--user", "--password"),
+        "OAUTH_CLIENT_CREDENTIALS": ("--client-id", "--client-secret"),
+        "OAUTH_PASSWORD": ("--client-id", "--client-secret", "--user", "--password"),
+        "API_KEY": ("--api-key",),
+    },
+}
+_CRM_OPTIONAL = {"SLACK": ("--channels",)}
 
 
-_CRM_FLAGS = frozenset(
-    f for flags in (*_CRM_NEEDS.values(), _SHOPIFY_AUTH) for f in flags
-)
+def _crm_allowed(crm: str) -> set[str]:
+    allowed = {*_CRM_NEEDS[crm], *_CRM_OPTIONAL.get(crm, ())}
+    if crm == "SHOPIFY":
+        allowed.update(_SHOPIFY_AUTH)
+    methods = _CRM_AUTH_NEEDS.get(crm, {})
+    if methods:
+        allowed.add("--auth-method")
+        allowed.update(f for flags in methods.values() for f in flags)
+    return allowed
+
+
+_CRM_FLAGS = frozenset(f for crm in _CRM_NEEDS for f in _crm_allowed(crm))
 
 
 def _check_crm(v: dict[str, Any]) -> str | None:
     crm = v["crm_type"]
-    allowed = set(_CRM_NEEDS[crm]) | (set(_SHOPIFY_AUTH) if crm == "SHOPIFY" else set())
     problem = _needs(v, f"--crm-type {crm}", *_CRM_NEEDS[crm]) or _refuses(
-        v, f"--crm-type {crm}", *sorted(_CRM_FLAGS - allowed)
+        v, f"--crm-type {crm}", *sorted(_CRM_FLAGS - _crm_allowed(crm))
     )
-    if problem or crm != "SHOPIFY":
+    if problem:
         return problem
-    if _given(v, "--client-id") or _given(v, "--client-secret"):
-        return _needs(v, "--client-id", "--client-id", "--client-secret") or _refuses(
-            v, "--client-id", "--private-app-password"
+    if crm == "SHOPIFY":
+        if _given(v, "--client-id") or _given(v, "--client-secret"):
+            return _needs(
+                v, "--client-id", "--client-id", "--client-secret"
+            ) or _refuses(v, "--client-id", "--private-app-password")
+        return _needs(v, f"--crm-type {crm}", "--private-app-password")
+    methods = _CRM_AUTH_NEEDS.get(crm)
+    if not methods:
+        return None
+    method = v.get("auth_method") or next(iter(methods))
+    if method not in methods:
+        return (
+            f"--crm-type {crm} does not take --auth-method {method}; "
+            f"pick one of {', '.join(methods)}."
         )
-    return _needs(v, f"--crm-type {crm}", "--private-app-password")
+    context = f"--crm-type {crm} --auth-method {method}"
+    others = {f for flags in methods.values() for f in flags} - set(methods[method])
+    return _needs(v, context, *methods[method]) or _refuses(v, context, *sorted(others))
 
 
 def _check_mongodb(v: dict[str, Any]) -> str | None:
@@ -1561,11 +1599,23 @@ _SPECS: dict[str, _Spec] = {
             _Opt(
                 "--api-key",
                 "apiKey",
-                "API key or token. Required except for GOOGLE_ADS, GOOGLE_ANALYTICS and SHOPIFY.",
+                "API key or token: for ZENDESK the API token or OAuth access token, "
+                "for STRIPE the secret key, for SLACK the bot token. "
+                "Required except for GOOGLE_ADS, GOOGLE_ANALYTICS and SHOPIFY, "
+                "and for SERVICENOW only with --auth-method API_KEY.",
                 secret=True,
             ),
-            _Opt("--user", "username", "User name, for SALESFORCE."),
-            _Opt("--password", "password", "Password, for SALESFORCE.", secret=True),
+            _Opt(
+                "--user",
+                "username",
+                "User name, for SALESFORCE, and SERVICENOW with --auth-method BASIC or OAUTH_PASSWORD.",
+            ),
+            _Opt(
+                "--password",
+                "password",
+                "Password, for SALESFORCE, and SERVICENOW with --auth-method BASIC or OAUTH_PASSWORD.",
+                secret=True,
+            ),
             _Opt("--account-id", "accountId", "Ad account id, for FACEBOOK_ADS."),
             _Opt("--domain", "domain", "Account domain, for FRESHDESK."),
             _Opt(
@@ -1603,13 +1653,50 @@ _SPECS: dict[str, _Spec] = {
                 "--client-id",
                 "clientId",
                 "App client ID, for SHOPIFY: each run mints a token valid 24 h from issuance. "
-                "The shop URL must then be https://<shop>.myshopify.com.",
+                "The shop URL must then be https://<shop>.myshopify.com. "
+                "Also for SERVICENOW with --auth-method OAUTH_CLIENT_CREDENTIALS or OAUTH_PASSWORD.",
             ),
             _Opt(
                 "--client-secret",
                 "clientSecret",
-                "App client secret, for SHOPIFY with --client-id.",
+                "App client secret, for SHOPIFY with --client-id, "
+                "and SERVICENOW with --auth-method OAUTH_CLIENT_CREDENTIALS or OAUTH_PASSWORD.",
                 secret=True,
+            ),
+            _Opt(
+                "--subdomain",
+                "subdomain",
+                "Account subdomain, the <subdomain> of <subdomain>.zendesk.com, for ZENDESK.",
+            ),
+            _Opt(
+                "--email",
+                "email",
+                "Email of the agent the API token belongs to, for ZENDESK with --auth-method API_TOKEN.",
+            ),
+            _Opt(
+                "--instance",
+                "instance",
+                "Instance name (dev12345), host or https:// URL, for SERVICENOW.",
+            ),
+            _Opt(
+                "--auth-method",
+                "authMethod",
+                "How the source signs in. "
+                "ZENDESK: API_TOKEN (default, with --email) or OAUTH_TOKEN. "
+                "SERVICENOW: BASIC (default, with --user and --password), "
+                "OAUTH_CLIENT_CREDENTIALS (--client-id, --client-secret), "
+                "OAUTH_PASSWORD (all four) or API_KEY (--api-key).",
+                choices=tuple(
+                    m for methods in _CRM_AUTH_NEEDS.values() for m in methods
+                ),
+            ),
+            _Opt(
+                "--channels",
+                "channels",
+                "Comma-separated channel names or IDs, for SLACK. "
+                "Left out, every public channel the token can read; "
+                "a bot token reads only the channels it was added to.",
+                kind="list",
             ),
         ),
         check=_check_crm,
@@ -2054,6 +2141,8 @@ def _build_create_command(name: str, spec: _Spec) -> click.Command:
                 continue
             if opt.kind == "args":
                 value = _parse_arguments(opt.flag, value)
+            elif opt.kind == "list":
+                value = [item.strip() for item in value.split(",") if item.strip()]
             elif opt.kind == "file":
                 value = _file_text(value)
             _set_path(body, opt.json, value)

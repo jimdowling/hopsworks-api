@@ -5918,6 +5918,10 @@ class CRMSource(Enum):
     GOOGLE_ADS = "google_ads"
     GOOGLE_ANALYTICS = "google_analytics"
     SHOPIFY = "shopify"
+    ZENDESK = "zendesk"
+    SERVICENOW = "servicenow"
+    STRIPE = "stripe"
+    SLACK = "slack"
 
 
 class CRMAndAnalyticsConnector(StorageConnector):
@@ -5948,6 +5952,11 @@ class CRMAndAnalyticsConnector(StorageConnector):
         private_app_password: str | None = None,
         client_id: str | None = None,
         client_secret: str | None = None,
+        subdomain: str | None = None,
+        email: str | None = None,
+        instance: str | None = None,
+        auth_method: str | None = None,
+        channels: list[str] | None = None,
         **kwargs,
     ) -> None:
         super().__init__(id, name, description, featurestore_id)
@@ -5969,6 +5978,11 @@ class CRMAndAnalyticsConnector(StorageConnector):
         self._private_app_password = private_app_password
         self._client_id = client_id
         self._client_secret = client_secret
+        self._subdomain = subdomain
+        self._email = email
+        self._instance = instance
+        self._auth_method = auth_method
+        self._channels = channels
 
     @property
     def api_key(self):
@@ -6040,13 +6054,41 @@ class CRMAndAnalyticsConnector(StorageConnector):
 
     @property
     def client_id(self):
-        """App client ID, for Shopify's client-credentials grant."""
+        """App client ID, for Shopify's client-credentials grant and ServiceNow's OAuth auth methods."""
         return self._client_id
 
     @property
     def client_secret(self):
-        """App client secret, for Shopify's client-credentials grant."""
+        """App client secret, for Shopify's client-credentials grant and ServiceNow's OAuth auth methods."""
         return self._client_secret
+
+    @property
+    def subdomain(self) -> str | None:
+        """Account subdomain, the `<subdomain>` of `<subdomain>.zendesk.com`, for Zendesk."""
+        return self._subdomain
+
+    @property
+    def email(self) -> str | None:
+        """Email of the agent the API token belongs to, for Zendesk's `API_TOKEN` auth method."""
+        return self._email
+
+    @property
+    def instance(self) -> str | None:
+        """Instance name (`dev12345`), host or `https://` URL, for ServiceNow."""
+        return self._instance
+
+    @property
+    def auth_method(self) -> str | None:
+        """How the source signs in, for Zendesk (`API_TOKEN`, `OAUTH_TOKEN`) and ServiceNow (`BASIC`, `OAUTH_CLIENT_CREDENTIALS`, `OAUTH_PASSWORD`, `API_KEY`).
+
+        Left out on create, the backend stores the type's default, `API_TOKEN` or `BASIC`.
+        """
+        return self._auth_method
+
+    @property
+    def channels(self) -> list[str] | None:
+        """Channel names or IDs to read, for Slack; none or empty reads every public channel the token can read."""
+        return self._channels
 
     def to_dict(self) -> dict[str, Any]:
         crm_type = (
@@ -6074,6 +6116,11 @@ class CRMAndAnalyticsConnector(StorageConnector):
                 "privateAppPassword": self._private_app_password,
                 "clientId": self._client_id,
                 "clientSecret": self._client_secret,
+                "subdomain": self._subdomain,
+                "email": self._email,
+                "instance": self._instance,
+                "authMethod": self._auth_method,
+                "channels": self._channels,
             }
         )
         return payload

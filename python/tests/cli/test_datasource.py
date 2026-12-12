@@ -386,6 +386,198 @@ def test_crm_client_credentials_are_for_shopify_only():
     assert "--client-id" in output
 
 
+_ZENDESK = ["crm", "n", "--crm-type", "ZENDESK", "--subdomain", "acme"]
+_SERVICENOW = ["crm", "n", "--crm-type", "SERVICENOW", "--instance", "dev12345"]
+
+
+@pytest.mark.parametrize(
+    ("argv", "sent"),
+    [
+        (
+            [*_ZENDESK, "--email", "a@acme.com", "--api-key", "t"],
+            {"subdomain": "acme", "email": "a@acme.com", "apiKey": "t"},
+        ),
+        (
+            [*_ZENDESK, "--auth-method", "oauth_token", "--api-key", "t"],
+            {"subdomain": "acme", "authMethod": "OAUTH_TOKEN", "apiKey": "t"},
+        ),
+        (
+            [*_SERVICENOW, "--user", "u", "--password", "p"],
+            {"instance": "dev12345", "username": "u", "password": "p"},
+        ),
+        (
+            [
+                *_SERVICENOW,
+                *["--auth-method", "OAUTH_CLIENT_CREDENTIALS"],
+                *["--client-id", "c", "--client-secret", "s"],
+            ],
+            {
+                "instance": "dev12345",
+                "authMethod": "OAUTH_CLIENT_CREDENTIALS",
+                "clientId": "c",
+                "clientSecret": "s",
+            },
+        ),
+        (
+            [
+                *_SERVICENOW,
+                *["--auth-method", "OAUTH_PASSWORD"],
+                *["--client-id", "c", "--client-secret", "s"],
+                *["--user", "u", "--password", "p"],
+            ],
+            {
+                "instance": "dev12345",
+                "authMethod": "OAUTH_PASSWORD",
+                "clientId": "c",
+                "clientSecret": "s",
+                "username": "u",
+                "password": "p",
+            },
+        ),
+        (
+            [*_SERVICENOW, "--auth-method", "API_KEY", "--api-key", "k"],
+            {"instance": "dev12345", "authMethod": "API_KEY", "apiKey": "k"},
+        ),
+        (["crm", "n", "--crm-type", "STRIPE", "--api-key", "k"], {"apiKey": "k"}),
+        (["crm", "n", "--crm-type", "SLACK", "--api-key", "k"], {"apiKey": "k"}),
+        (
+            [
+                *["crm", "n", "--crm-type", "SLACK", "--api-key", "k"],
+                *["--channels", " general, C0123456789,,salesTeam "],
+            ],
+            {"apiKey": "k", "channels": ["general", "C0123456789", "salesTeam"]},
+        ),
+    ],
+)
+def test_crm_auth_method_types_send_the_contract_fields(argv, sent):
+    body = _create(argv)
+
+    crm_fields = {
+        "subdomain",
+        "email",
+        "instance",
+        "authMethod",
+        "username",
+        "password",
+        "clientId",
+        "clientSecret",
+        "apiKey",
+        "channels",
+    }
+    assert body["crmType"] == argv[3]
+    assert {k: v for k, v in body.items() if k in crm_fields} == sent
+
+
+@pytest.mark.parametrize(
+    ("argv", "named"),
+    [
+        (["crm", "n", "--crm-type", "ZENDESK", "--api-key", "t"], "--subdomain"),
+        ([*_ZENDESK, "--email", "a@acme.com"], "--api-key"),
+        ([*_ZENDESK, "--api-key", "t"], "--email"),
+        (
+            [*_ZENDESK, "--auth-method", "OAUTH_TOKEN", "--api-key", "t"]
+            + ["--email", "a@acme.com"],
+            "--email",
+        ),
+        ([*_ZENDESK, "--auth-method", "BASIC", "--api-key", "t"], "BASIC"),
+        (["crm", "n", "--crm-type", "SERVICENOW", "--user", "u"], "--instance"),
+        ([*_SERVICENOW, "--user", "u"], "--password"),
+        (
+            [*_SERVICENOW, "--user", "u", "--password", "p", "--api-key", "k"],
+            "--api-key",
+        ),
+        (
+            [*_SERVICENOW, "--auth-method", "OAUTH_CLIENT_CREDENTIALS"]
+            + ["--client-id", "c"],
+            "--client-secret",
+        ),
+        (
+            [*_SERVICENOW, "--auth-method", "OAUTH_CLIENT_CREDENTIALS"]
+            + ["--client-id", "c", "--client-secret", "s", "--user", "u"],
+            "--user",
+        ),
+        (
+            [*_SERVICENOW, "--auth-method", "OAUTH_PASSWORD"]
+            + ["--client-id", "c", "--client-secret", "s", "--user", "u"],
+            "--password",
+        ),
+        (
+            [*_SERVICENOW, "--auth-method", "API_KEY", "--api-key", "k"]
+            + ["--client-secret", "s"],
+            "--client-secret",
+        ),
+        ([*_SERVICENOW, "--auth-method", "API_KEY"], "--api-key"),
+        ([*_SERVICENOW, "--auth-method", "API_TOKEN", "--api-key", "k"], "API_TOKEN"),
+        (["crm", "n", "--crm-type", "STRIPE"], "--api-key"),
+        (["crm", "n", "--crm-type", "SLACK"], "--api-key"),
+    ],
+)
+def test_crm_auth_method_types_need_exactly_their_method_s_options(argv, named):
+    assert named in _refused(argv)
+
+
+@pytest.mark.parametrize(
+    ("argv", "named"),
+    [
+        (
+            ["crm", "n", "--crm-type", "HUBSPOT", "--api-key", "k"]
+            + ["--auth-method", "API_KEY"],
+            "--auth-method",
+        ),
+        (
+            [*_ZENDESK, "--email", "e", "--api-key", "t", "--instance", "i"],
+            "--instance",
+        ),
+        ([*_ZENDESK, "--email", "e", "--api-key", "t", "--user", "u"], "--user"),
+        (
+            [*_SERVICENOW, "--user", "u", "--password", "p", "--subdomain", "s"],
+            "--subdomain",
+        ),
+        ([*_SERVICENOW, "--user", "u", "--password", "p", "--email", "e"], "--email"),
+        (
+            [*_SERVICENOW, "--user", "u", "--password", "p", "--channels", "c"],
+            "--channels",
+        ),
+        (
+            ["crm", "n", "--crm-type", "STRIPE", "--api-key", "k", "--channels", "c"],
+            "--channels",
+        ),
+        (
+            ["crm", "n", "--crm-type", "STRIPE", "--api-key", "k"]
+            + ["--auth-method", "API_KEY"],
+            "--auth-method",
+        ),
+        (
+            ["crm", "n", "--crm-type", "SLACK", "--api-key", "k", "--client-id", "c"],
+            "--client-id",
+        ),
+        (
+            ["crm", "n", "--crm-type", "SHOPIFY", "--shop-url", "s"]
+            + ["--private-app-password", "p", "--instance", "i"],
+            "--instance",
+        ),
+    ],
+)
+def test_crm_types_refuse_the_options_of_other_types(argv, named):
+    output = _refused(argv)
+
+    assert f"does not take {named}" in output
+
+
+def test_crm_secret_options_read_the_crm_variables():
+    body = _create(
+        [*_SERVICENOW, "--auth-method", "OAUTH_PASSWORD", "--client-id", "c"]
+        + ["--user", "u"],
+        env={
+            "HOPSWORKS_DS_CRM_CLIENT_SECRET": "from-env-secret",
+            "HOPSWORKS_DS_CRM_PASSWORD": "from-env-password",
+        },
+    )
+
+    assert body["clientSecret"] == "from-env-secret"
+    assert body["password"] == "from-env-password"
+
+
 def test_options_that_were_not_given_are_left_out():
     body = _create(["opensearch", "os", *_MINIMAL["opensearch"]])
 
