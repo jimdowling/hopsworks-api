@@ -57,3 +57,15 @@
   group by {{ columns | join(', ') }}
   having count(*) > 1
 {% endtest %}
+
+{# One row per day from `start` through `end` ('YYYY-MM-DD'), as `date_day`: a date dimension's days.
+   Never name a macro date_spine: dbt ships one, which takes its place. #}
+{% macro calendar_days(start, end) -%}
+  {{ return(adapter.dispatch('calendar_days')(start, end)) }}
+{%- endmacro %}
+{% macro default__calendar_days(start, end) -%}
+  select d as date_day from unnest(sequence(date '{{ start }}', date '{{ end }}', interval '1' day)) as t(d)
+{%- endmacro %}
+{% macro duckdb__calendar_days(start, end) -%}
+  select cast(d as date) as date_day from generate_series(date '{{ start }}', date '{{ end }}', interval 1 day) as t(d)
+{%- endmacro %}
