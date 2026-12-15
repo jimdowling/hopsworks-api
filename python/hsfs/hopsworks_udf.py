@@ -39,8 +39,10 @@ from hopsworks_apigen import public
 from hopsworks_common import client
 from hopsworks_common.client.exceptions import FeatureStoreException
 from hopsworks_common.constants import FEATURES
+from hopsworks_common.core.constants import HAS_PYARROW, pyarrow_not_installed_message
 from hopsworks_common.version import __version__ as current_version
 from hsfs import engine, util
+from hsfs.core import arrow_udf
 from hsfs.decorators import typechecked
 from hsfs.transformation_statistics import TransformationStatistics
 from packaging.version import Version
@@ -48,9 +50,13 @@ from packaging.version import Version
 
 if TYPE_CHECKING:
     import pandas as pd
+    import pyarrow as pa
     from hsfs.core.feature_descriptive_statistics import FeatureDescriptiveStatistics
 
 _logger = logging.getLogger(__name__)
+
+# The first backend release that stores the `arrow` execution mode.
+_ARROW_MODE_BACKEND_RELEASE = (5, 3)
 
 # The transformation context of the request being served, when one is being
 # served. A feature view holds one set of UDF objects and every caller shares
@@ -97,6 +103,7 @@ class UDFExecutionMode(Enum):
     DEFAULT = "default"
     PYTHON = "python"
     PANDAS = "pandas"
+    ARROW = "arrow"
 
     def _get_current_execution_mode(self, online):
         if self == UDFExecutionMode.DEFAULT and online:
@@ -111,7 +118,7 @@ class UDFExecutionMode(Enum):
             return UDFExecutionMode[execution_mode.upper()]
         except KeyError as e:
             raise FeatureStoreException(
-                f"Ivalid execution mode `{execution_mode}` for UDF. Please use `default`, `python` or `pandas` instead."
+                f"Invalid execution mode `{execution_mode}` for UDF. Please use `default`, `python`, `pandas` or `arrow` instead."
             ) from e
 
 
@@ -126,15 +133,25 @@ class UDFKeyWords(Enum):
 def udf(
     return_type: list[type] | type,
     drop: str | list[str] | None = None,
-    mode: Literal["default", "python", "pandas"] = "default",
+    mode: Literal["default", "python", "pandas", "arrow"] = "default",
 ) -> HopsworksUdf:
     """Create an User Defined Function that can be and used within the Hopsworks Feature Store to create transformation functions.
 
-    Hopsworks UDF's are user defined functions that executes as 'pandas_udf' when executing in spark engine and as pandas functions in the python engine.
-    The pandas udf/pandas functions gets as inputs pandas Series's and can provide as output a pandas Series or a pandas DataFrame.
-    A Hopsworks udf is defined using the `hopsworks_udf` decorator.
+    The execution mode decides what the function receives and returns:
+
+    - `"python"`: the values of one row, and a value or a tuple of values.
+    - `"pandas"`: a pandas Series per argument, and a Series, a tuple of Series or a DataFrame.
+    - `"arrow"`: a `pyarrow.Array` per argument, and an array, a tuple of arrays or a `pyarrow.StructArray`.
+    - `"default"`: as `"pandas"` for training data and batch inference, and as `"python"` for online inference, so the function has to work with both.
+
+    In the Spark engine the function runs as a Spark Python, Pandas or Arrow UDF.
     The outputs of the defined UDF must be mentioned in the decorator as a list of python types.
 
+    A function in `"pandas"` or `"arrow"` mode receives a batch of rows, and the batch differs between runtimes.
+    The result for a row must therefore depend on that row only.
+
+    In `"arrow"` mode a missing value is null, never NaN, and `pa` and `pc` are available in the function as `pyarrow` and `pyarrow.compute`.
+    A result that does not fit its declared type without loss raises an exception.
 
     Example:
         ```python
@@ -145,8 +162,19 @@ def udf(
             return data1 + 1
         ```
 
+    Example: Arrow UDF
+        ```python
+        import pyarrow.compute as pc
+        from hopsworks import udf
+
+        @udf(float, mode="arrow")
+        def amount_ratio(amount, balance):
+            return pc.divide(amount, pc.add(balance, 1.0))
+        ```
+
     Parameters:
         return_type: The output types of the defined UDF.
+            `datetime.time` is not supported in `"arrow"` mode.
         drop: The features to be dropped after application of transformation functions.
         mode: The exection mode of the UDF.
 
@@ -254,6 +282,13 @@ class HopsworksUdf:
         )
 
         self._execution_mode: UDFExecutionMode = execution_mode
+        # A time is stored as a timestamp, and an Arrow time array does not convert to one.
+        if execution_mode == UDFExecutionMode.ARROW and time in (
+            return_types if isinstance(return_types, list) else [return_types]
+        ):
+            raise FeatureStoreException(
+                "Output type datetime.time is not supported for a UDF in `arrow` mode. Please use datetime.datetime instead."
+            )
 
         self._feature_name_prefix: str | None = (
             feature_name_prefix  # Prefix to be added to feature names
@@ -915,6 +950,55 @@ def renaming_wrapper(*args):
         exec(code, scope)
         return scope["renaming_wrapper"], scope
 
+    def _arrow_udf_wrapper(
+        self, online: bool, spark: bool = False
+    ) -> tuple[Callable, dict]:
+        """Function that creates a dynamic wrapper function for a UDF that takes and returns `pyarrow.Array`s.
+
+        The wrapper returns an array for one output.
+        For several outputs it returns a struct array in Spark and a dictionary of arrays by output column name elsewhere.
+
+        Parameters:
+            online: The inputs already have their missing values as null, and NaN stays in the outputs.
+            spark: Return what a Spark Arrow UDF has to return.
+
+        Returns:
+            A tuple of (wrapper_function, scope_dict) where scope_dict can be updated
+            to inject new runtime values (statistics, context, output_col_names).
+        """
+        clean_inputs = "" if online else "    args = _clean_inputs(args)\n"
+        if len(self.return_types) == 1:
+            return_outputs = "    return outputs[0]"
+        elif spark:
+            return_outputs = "    return pa.StructArray.from_arrays(outputs, names=_output_col_names)"
+        else:
+            return_outputs = (
+                "    return dict(zip(_output_col_names, outputs, strict=True))"
+            )
+        code = (
+            self._module_imports
+            + "\n"
+            + f"""import pyarrow as pa
+import pyarrow.compute as pc
+def arrow_wrapper(*args):
+    context = _transformation_context()
+{clean_inputs}    {self._formatted_function_source}
+    outputs = _clean_outputs(
+        {self.function_name}(*args), len(args[0]), _output_col_names, _return_types, _function_name, {online}
+    )
+{return_outputs}"""
+        )
+
+        scope = self._prepare_transformation_function_scope(
+            _clean_inputs=arrow_udf._clean_inputs,
+            _clean_outputs=arrow_udf._clean_outputs,
+            _return_types=list(self.return_types),
+            _function_name=self.function_name,
+        )
+
+        exec(code, scope)
+        return scope["arrow_wrapper"], scope
+
     def __call__(self, *features: list[str]) -> HopsworksUdf:
         """Set features to be passed as arguments to the user defined functions.
 
@@ -1066,6 +1150,11 @@ def renaming_wrapper(*args):
         - In the `spark` engine: always returns a spark UDF.
         - In the `python` engine: always returns a python UDF.
 
+        If the execution mode is `"arrow"`:
+
+        - In the `spark` engine: a spark Arrow UDF is returned, and during online inference an Arrow UDF.
+        - In the `python` engine: always returns an Arrow UDF.
+
         Note: Caching
             Wrappers are cached and reused across calls with the same
             `(execution_mode, engine_type, online, return_types)` key.
@@ -1117,12 +1206,7 @@ def renaming_wrapper(*args):
             # current values are None / empty prevents the cached scope from
             # carrying state from a previous call.
             scope[UDFKeyWords.STATISTICS.value] = self.transformation_statistics
-            if engine_type == "spark":
-                # A Spark UDF is serialised with its scope, so it carries the context as a value, refreshed per call as the statistics are.
-                scope["_transformation_context"] = _fixed_context(
-                    self.transformation_context
-                )
-            # Otherwise the scope holds a resolver the wrapper calls when it runs, so nothing request-specific is assigned here.
+            # The scope holds a resolver the wrapper calls when it runs, so nothing request-specific is assigned here, online in a Spark kernel included.
             # Assigning the caller's context now would be a race: another request can overwrite the entry between this return and the wrapper running.
             return wrapper_fn
 
@@ -1163,6 +1247,28 @@ def renaming_wrapper(*args):
             if not spark_batch:
                 self._udf_cache[cache_key] = (spark_udf, scope)
             return spark_udf
+        if execution_mode == UDFExecutionMode.ARROW:
+            if not HAS_PYARROW:
+                raise ModuleNotFoundError(pyarrow_not_installed_message)
+            if engine_type in ["python", "training"] or online:
+                wrapper_fn, scope = self._arrow_udf_wrapper(online=online)
+                self._udf_cache[cache_key] = (wrapper_fn, scope)
+                return wrapper_fn
+            try:
+                from pyspark.sql.functions import arrow_udf as pyspark_arrow_udf
+            except ImportError as e:
+                raise FeatureStoreException(
+                    f"The transformation function '{self.function_name}' is an Arrow UDF, which needs Spark 4.1 or later."
+                ) from e
+
+            wrapper_fn, scope = self._arrow_udf_wrapper(online=False, spark=True)
+            scope["_transformation_context"] = _fixed_context(
+                self.transformation_context
+            )
+            return pyspark_arrow_udf(
+                f=wrapper_fn,
+                returnType=self._create_pandas_udf_return_schema_from_list(),
+            )
         raise ValueError(
             f"Invalid execution mode '{self.execution_mode}' for UDF '{self.function_name}'."
         )
@@ -1208,6 +1314,18 @@ def renaming_wrapper(*args):
             executor = add_one.executor()
             result = executor.execute(1.0)
             assert result == 2.0
+            ```
+
+        !!! example "Testing UDF with arrow execution mode"
+            ```python
+            @udf(return_type=float, mode="arrow")
+            def add_one(value):
+                return pc.add(value, 1.0)
+
+            # The function is called the same way for batch and online processing
+            executor = add_one.executor()
+            result = executor.execute(pa.array([1.0, 2.0, None]))
+            assert result.to_pylist() == [2.0, 3.0, None]
             ```
 
         !!! example "Testing UDF with default execution mode"
@@ -1325,6 +1443,8 @@ def renaming_wrapper(*args):
         | time
         | date
         | tuple[int | float | str | bool | datetime | time | date, ...]
+        | pa.Array
+        | dict[str, pa.Array]
     ):
         """Execute the UDF directly with the provided arguments.
 
@@ -1351,10 +1471,11 @@ def renaming_wrapper(*args):
         Parameters:
             *args:
                 Input arguments matching the UDF's parameter signature.
-                For batch processing, pass pandas Series or DataFrames.
+                For batch processing, pass pandas Series or DataFrames, or `pyarrow.Array`s for a UDF in `"arrow"` mode.
 
         Returns:
             The transformed values.
+            A UDF in `"arrow"` mode gives an array, or for several outputs a dictionary of arrays by output column name.
         """
         return self.executor().execute(*args)
 
@@ -1366,6 +1487,14 @@ def renaming_wrapper(*args):
         """
         connection = client._get_connection()
         backend_version = connection.backend_version if connection else current_version
+        # Compared by release, so that a development build of 5.3.0 counts as 5.3.0.
+        if (
+            self.execution_mode == UDFExecutionMode.ARROW
+            and Version(backend_version).release < _ARROW_MODE_BACKEND_RELEASE
+        ):
+            raise FeatureStoreException(
+                f"The transformation function '{self.function_name}' is an Arrow UDF, which needs Hopsworks 5.3 or later. The connected Hopsworks version is {backend_version}."
+            )
 
         return {
             "sourceCode": self._function_source,
@@ -1492,8 +1621,9 @@ def renaming_wrapper(*args):
             dropped_feature_names=dropped_feature_names,
             feature_name_prefix=feature_name_prefix,
             transformation_function_argument_names=transformation_function_argument_names,
+            # The backend omits the mode of a function that was saved without one, as the UI did before 5.3.
             execution_mode=UDFExecutionMode.from_string(
-                json_decamelized["execution_mode"]
+                json_decamelized.get("execution_mode") or UDFExecutionMode.DEFAULT.value
             ),
             output_column_names=output_column_names,
             generate_output_col_names=not output_column_names,  # Do not generate output column names if they are retrieved from the back

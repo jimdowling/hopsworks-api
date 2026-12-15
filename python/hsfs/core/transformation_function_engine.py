@@ -43,7 +43,7 @@ from hsfs import (
     training_dataset,
     transformation_function,
 )
-from hsfs.core import transformation_function_api
+from hsfs.core import arrow_udf, transformation_function_api
 from hsfs.core.transformation_execution_dag import TransformationExecutionDAG
 from hsfs.hopsworks_udf import (
     _REQUEST_TRANSFORMATION_CONTEXT,
@@ -686,6 +686,7 @@ class TransformationFunctionEngine:
                     engine_type=engine_type,
                     # A forked worker inherits whatever context the pool was forked under, and its initializer clears that, so the request's context travels with each task instead.
                     transformation_context=transformation_context,
+                    input_types=execution_graph._input_types(tf),
                 )
 
             if observer is None:
@@ -708,6 +709,7 @@ class TransformationFunctionEngine:
                         data=task_inputs(tf),
                         online=online,
                         engine_type=engine_type,
+                        input_types=execution_graph._input_types(tf),
                     ),
                 )
         else:
@@ -719,6 +721,7 @@ class TransformationFunctionEngine:
                         data=task_inputs(tf),
                         online=online,
                         engine_type=engine_type,
+                        input_types=execution_graph._input_types(tf),
                     )
                 except BaseException as error:
                     observer._finish(tf, started, error)
@@ -1110,6 +1113,7 @@ class TransformationFunctionEngine:
         is_polars: bool = False,
         columns: list[str] | None = None,
         predecessor_columns: dict[str, Any] | None = None,
+        input_types: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]] | pd.DataFrame | pl.DataFrame:
         """Execute a single UDF on the given data.
 
@@ -1129,6 +1133,8 @@ class TransformationFunctionEngine:
             columns: Subset of columns to select from the shared-memory DataFrame.
             predecessor_columns: Column values produced by predecessor UDFs that override
                 columns read from shared memory.
+            input_types: Arrow types of the inputs by feature name, for an Arrow UDF on a dict or a list of dicts.
+                An input without one is inferred from its values.
 
         Returns:
             The transformed data in the same container type as the input
@@ -1155,6 +1161,7 @@ class TransformationFunctionEngine:
                 is_polars=is_polars,
                 columns=columns,
                 predecessor_columns=predecessor_columns,
+                input_types=input_types,
             )
 
     @staticmethod
@@ -1168,6 +1175,7 @@ class TransformationFunctionEngine:
         is_polars: bool,
         columns: list[str] | None,
         predecessor_columns: dict[str, Any] | None,
+        input_types: dict[str, Any] | None = None,
     ) -> Any:
         """Run one prepared UDF job, with this job's serving context already bound."""
         if shm_name is not None:
@@ -1186,6 +1194,19 @@ class TransformationFunctionEngine:
         # Check dict/list first: these are the dominant types on the online
         # serving hot path and avoid the multiple isinstance() checks inside
         # _check_supported_dataframe() that all fail for non-DataFrame types.
+        if (
+            isinstance(data, (dict, list))
+            and udf.execution_mode == UDFExecutionMode.ARROW
+        ):
+            rows = [data] if isinstance(data, dict) else data
+            results = TransformationFunctionEngine._apply_arrow_udf_on_rows(
+                udf=udf,
+                rows=rows,
+                online=online,
+                engine_type=engine_type,
+                input_types=input_types,
+            )
+            return results[0] if isinstance(data, dict) else results
         if isinstance(data, dict):
             return TransformationFunctionEngine._apply_udf_on_dict(
                 udf=udf, data=data, online=online, engine_type=engine_type
@@ -1205,6 +1226,52 @@ class TransformationFunctionEngine:
         raise exceptions.FeatureStoreException(
             f"Dataframe type {type(data)} not supported in the engine."
         )
+
+    @staticmethod
+    def _apply_arrow_udf_on_rows(
+        udf: HopsworksUdf,
+        rows: list[dict[str, Any]],
+        online: bool | None = True,
+        engine_type: str | None = None,
+        input_types: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Apply an Arrow UDF to records with one call of the function.
+
+        Returns:
+            A dictionary per row with the transformed output columns only, as `_apply_udf_on_dict` does.
+        """
+        if not online and engine_type == "spark":
+            raise exceptions.FeatureStoreException(
+                "Cannot apply transformation functions on a dictionary in offline mode when the engine is spark. Please use the python engine or use the online mode."
+            )
+        if not rows:
+            return []
+
+        input_types = input_types or {}
+        arrays = []
+        for name, unprefixed in zip(
+            udf.transformation_features,
+            udf.unprefixed_transformation_features,
+            strict=True,
+        ):
+            arrays.append(
+                arrow_udf._from_values(
+                    [row[name] if name in row else row[unprefixed] for row in rows],
+                    input_types.get(name),
+                    name,
+                    udf.function_name,
+                )
+            )
+
+        # The online wrapper also when online is False: _from_values already made missing values null, and _to_values returns them as NaN.
+        outputs = udf._get_udf(online=True, engine_type=engine_type)(*arrays)
+        if not isinstance(outputs, dict):
+            outputs = {udf.output_column_names[0]: outputs}
+        columns = [arrow_udf._to_values(array) for array in outputs.values()]
+        return [
+            dict(zip(outputs, values, strict=True))
+            for values in zip(*columns, strict=True)
+        ]
 
     @staticmethod
     def _apply_udf_on_dict(

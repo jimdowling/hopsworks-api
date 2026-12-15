@@ -5499,16 +5499,19 @@ class FeatureView:
             for feature in features
             if feature.on_demand_transformation_function is None
         }
+        feature_types = {feature.name: feature.type for feature in features}
         fv._on_demand_transformation_execution_graph = (
             transformation_execution_dag.TransformationExecutionDAG(
                 fv._on_demand_transformation_functions,
                 schema_feature_names=schema_feature_names,
+                feature_types=feature_types,
             )
         )
         fv._model_dependent_transformation_execution_graph = (
             transformation_execution_dag.TransformationExecutionDAG(
                 fv.transformation_functions,
                 schema_feature_names=schema_feature_names,
+                feature_types=feature_types,
             )
         )
 

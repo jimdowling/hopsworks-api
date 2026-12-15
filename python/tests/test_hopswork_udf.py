@@ -42,7 +42,7 @@ class TestHopsworksUdf:
 
         assert (
             str(exception.value)
-            == "Ivalid execution mode `invalid` for UDF. Please use `default`, `python` or `pandas` instead."
+            == "Invalid execution mode `invalid` for UDF. Please use `default`, `python`, `pandas` or `arrow` instead."
         )
 
     def test_udf_creation_default_execution_mode(self):

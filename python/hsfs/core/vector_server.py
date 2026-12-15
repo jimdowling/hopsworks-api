@@ -401,14 +401,17 @@ class VectorServer:
         )
         # Rebuild the transformation DAG for on-demand and model-dependent transformation functions.
         # This is necessary because the transformation functions will be updated with required statistics.
+        feature_types = {feature.name: feature.type for feature in entity.features}
         self._on_demand_transformation_functions_execution_graph = (
             tf_exec_dag_mod.TransformationExecutionDAG(
-                self._on_demand_transformation_functions
+                self._on_demand_transformation_functions,
+                feature_types=feature_types,
             )
         )
         self._model_dependent_transformation_functions_execution_graph = (
             tf_exec_dag_mod.TransformationExecutionDAG(
-                self._model_dependent_transformation_functions
+                self._model_dependent_transformation_functions,
+                feature_types=feature_types,
             )
         )
         # Built only for serving, where the model server set tracing up: a batch scoring server of the same feature view version would replace its series.

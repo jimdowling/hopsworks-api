@@ -1,0 +1,233 @@
+#
+#   Copyright 2026 Hopsworks AB
+#
+#   Licensed under the Apache License, Version 2.0 (the "License");
+#   you may not use this file except in compliance with the License.
+#   You may obtain a copy of the License at
+#
+#       http://www.apache.org/licenses/LICENSE-2.0
+#
+#   Unless required by applicable law or agreed to in writing, software
+#   distributed under the License is distributed on an "AS IS" BASIS,
+#   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+#   See the License for the specific language governing permissions and
+#   limitations under the License.
+#
+"""Conversions between the data of each runtime and the `pyarrow.Array`s of an Arrow UDF.
+
+NaN and null both mean missing.
+An Arrow UDF receives missing values as null, and a NaN in its floating point output is stored as null, as PySpark does for a Pandas UDF.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+from hopsworks_common.client.exceptions import TransformationFunctionException
+from hopsworks_common.core.constants import HAS_PYARROW
+from hopsworks_common.core.type_systems import _convert_offline_type_to_pyarrow_type
+from hopsworks_common.decorators import _uses_pyarrow
+
+
+if HAS_PYARROW:
+    import pyarrow as pa
+    import pyarrow.compute as pc
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Sequence
+
+    import pandas as pd
+    import polars as pl
+
+
+def _error(function_name: str, message: str) -> TransformationFunctionException:
+    # Not a FeatureStoreException: the default predictor answers that one as a failed lookup.
+    return TransformationFunctionException(
+        f"Transformation function '{function_name}' {message}",
+        transformation_function_name=function_name,
+    )
+
+
+def _plain(array: pa.Array | pa.ChunkedArray) -> pa.Array:
+    if isinstance(array, pa.ChunkedArray):
+        array = array.combine_chunks()
+    return array.dictionary_decode() if pa.types.is_dictionary(array.type) else array
+
+
+def _nan_to_null(array: pa.Array) -> pa.Array:
+    if not pa.types.is_floating(array.type):
+        return array
+    nan = pc.is_nan(array)
+    if not nan.true_count:
+        return array
+    return pc.if_else(nan, pa.scalar(None, array.type), array)
+
+
+@_uses_pyarrow
+def _arrow_type(offline_type: str | None) -> pa.DataType | None:
+    """The Arrow type of an offline type, or `None` when it has none."""
+    if offline_type is None:
+        return None
+    try:
+        return _convert_offline_type_to_pyarrow_type(offline_type)
+    except Exception:  # noqa: BLE001 - an input of an unmapped type is inferred from its values
+        return None
+
+
+@_uses_pyarrow
+def _from_pandas(series: pd.Series, function_name: str) -> pa.Array:
+    try:
+        return _plain(pa.Array.from_pandas(series))
+    except pa.ArrowException as e:
+        raise _error(
+            function_name,
+            f"cannot read feature '{series.name}' as an Arrow array: {e}",
+        ) from e
+
+
+@_uses_pyarrow
+def _from_polars(series: pl.Series) -> pa.Array:
+    return _plain(series.to_arrow())
+
+
+@_uses_pyarrow
+def _from_values(
+    values: list[Any],
+    arrow_type: pa.DataType | None,
+    feature: str,
+    function_name: str,
+) -> pa.Array:
+    """An array of Python values, of type `arrow_type` when that is known.
+
+    The type is inferred first and then cast, since building the array with the type given truncates: `pa.array([1.5], pa.int64())` is `[1]`.
+    The cast also levels the online store clients, which return booleans as integers and dates as strings.
+
+    Raises:
+        TransformationFunctionException: If a value does not fit the type without loss.
+    """
+    try:
+        array = pa.array(values, from_pandas=True)
+        if arrow_type is None or array.type == arrow_type:
+            return array
+        return array.cast(arrow_type)
+    except (pa.ArrowException, TypeError, OverflowError) as e:
+        expected = f" of type {arrow_type}" if arrow_type is not None else ""
+        raise _error(
+            function_name, f"cannot read feature '{feature}'{expected}: {e}"
+        ) from e
+
+
+@_uses_pyarrow
+def _clean_inputs(arrays: Iterable[pa.Array | pa.ChunkedArray]) -> list[pa.Array]:
+    return [_nan_to_null(_plain(array)) for array in arrays]
+
+
+def _timestamp(array: pa.Array) -> pa.Array:
+    """Give a timestamp result the time zone the Python and Pandas UDF wrappers give it.
+
+    A naive result is wall-clock time in the zone of the process.
+    An aware one is moved to UTC and its wall-clock time is then read in that zone, which is what those wrappers do.
+    """
+    import tzlocal
+
+    zone = str(tzlocal.get_localzone())
+    naive = pa.timestamp("us")
+    if array.type != naive:
+        array = array.cast(
+            options=pc.CastOptions(target_type=naive, allow_time_truncate=True)
+        )
+    return pc.assume_timezone(array, zone)
+
+
+@_uses_pyarrow
+def _clean_outputs(
+    result: Any,
+    n_rows: int,
+    names: Sequence[str],
+    return_types: Sequence[str],
+    function_name: str,
+    online: bool,
+) -> list[pa.Array]:
+    """The arrays an Arrow UDF returned, checked and cast to its declared return types.
+
+    Parameters:
+        result: An array, or for several outputs a tuple or list of arrays or a struct array.
+        n_rows: The number of rows of the input.
+        names: The output column names.
+        return_types: The declared offline types, in the order of `names`.
+        function_name: Named in the errors.
+        online: Leave NaN as it is, since a missing number is returned as NaN online.
+
+    Raises:
+        TransformationFunctionException: If the result is not arrays of `n_rows` values, or a value does not fit its declared type.
+    """
+    if len(return_types) == 1:
+        outputs = (
+            list(result)
+            if isinstance(result, (tuple, list)) and len(result) == 1
+            else [result]
+        )
+    elif isinstance(result, pa.StructArray):
+        # Unlike field(), flatten() gives the fields of a null struct as null.
+        outputs = result.flatten()
+    elif isinstance(result, (tuple, list)):
+        outputs = list(result)
+    else:
+        raise _error(
+            function_name,
+            f"declares {len(return_types)} outputs and must return a tuple or list of pyarrow.Array, or a pyarrow.StructArray, not {type(result).__name__}.",
+        )
+    if len(outputs) != len(return_types):
+        raise _error(
+            function_name,
+            f"declares {len(return_types)} outputs but returned {len(outputs)}.",
+        )
+
+    arrays = []
+    for output, name, return_type in zip(outputs, names, return_types, strict=True):
+        if not isinstance(output, (pa.Array, pa.ChunkedArray)):
+            raise _error(
+                function_name,
+                f"must return a pyarrow.Array for output '{name}', not {type(output).__name__}.",
+            )
+        if len(output) != n_rows:
+            raise _error(
+                function_name,
+                f"returned {len(output)} values for output '{name}' from {n_rows} rows.",
+            )
+        output = _plain(output)
+        try:
+            if return_type == "timestamp":
+                output = _timestamp(output)
+            else:
+                expected = _convert_offline_type_to_pyarrow_type(return_type)
+                if output.type != expected:
+                    output = output.cast(expected)
+        except pa.ArrowException as e:
+            raise _error(
+                function_name,
+                f"returned {output.type} for output '{name}', which does not fit the declared type '{return_type}': {e}",
+            ) from e
+        arrays.append(output if online else _nan_to_null(output))
+    return arrays
+
+
+@_uses_pyarrow
+def _to_pandas(array: pa.Array) -> pd.Series:
+    import pandas as pd
+
+    # Without a nullable dtype, a missing integer turns the column into float64, which loses integers above 2**53.
+    nullable = {pa.int64(): pd.Int64Dtype(), pa.bool_(): pd.BooleanDtype()}
+    return array.to_pandas(
+        types_mapper=nullable.get if array.null_count else None,
+        coerce_temporal_nanoseconds=True,
+    )
+
+
+@_uses_pyarrow
+def _to_values(array: pa.Array) -> list[Any]:
+    """Python values, with a missing number as NaN, as the other modes and model libraries have it, and anything else missing as `None`."""
+    values = array.to_pylist()
+    if array.null_count and pa.types.is_floating(array.type):
+        return [float("nan") if value is None else value for value in values]
+    return values

@@ -20,9 +20,12 @@ from graphlib import CycleError, TopologicalSorter
 from typing import TYPE_CHECKING
 
 from hopsworks_common.client import exceptions
+from hsfs.core import arrow_udf
+from hsfs.hopsworks_udf import UDFExecutionMode
 
 
 if TYPE_CHECKING:
+    import pyarrow as pa
     from hsfs import transformation_function
 
 
@@ -41,6 +44,7 @@ class TransformationExecutionDAG:
             When ``None`` or empty, the DAG is empty (no nodes, no dependencies).
         schema_feature_names: Raw feature names of the owning entity, when known.
             Used to warn when a consumed feature name exists both as a raw feature and as another transformation function's output, since the name then resolves to the transformation output (chained execution) rather than the raw feature.
+        feature_types: Offline types of the raw features by name, for the inputs of Arrow UDFs in online inference.
             Pass ``None`` to skip the ambiguity check.
 
     Raises:
@@ -53,6 +57,7 @@ class TransformationExecutionDAG:
         transformation_functions: list[transformation_function.TransformationFunction]
         | None = None,
         schema_feature_names: set[str] | None = None,
+        feature_types: dict[str, str] | None = None,
     ):
         self._nodes: list[transformation_function.TransformationFunction] = []
         self._dependencies: dict[
@@ -62,6 +67,7 @@ class TransformationExecutionDAG:
         # TopologicalSorter consumes. Built once here and reused for the static
         # order below and for every streaming sorter handed out at execution.
         self._id_dependencies: dict[int, list[int]] = {}
+        self._arrow_input_types: dict[int, dict[str, pa.DataType | None]] = {}
 
         if not transformation_functions:
             return
@@ -141,6 +147,39 @@ class TransformationExecutionDAG:
             ) from e
 
         self._dependencies = deps
+        self._arrow_input_types = {
+            id(tf): self._resolve_input_types(tf, map_output_to_tfs, feature_types)
+            for tf in transformation_functions
+            if tf.hopsworks_udf.execution_mode == UDFExecutionMode.ARROW
+        }
+
+    @staticmethod
+    def _resolve_input_types(
+        tf: transformation_function.TransformationFunction,
+        map_output_to_tfs: dict[str, transformation_function.TransformationFunction],
+        feature_types: dict[str, str] | None,
+    ) -> dict[str, pa.DataType | None]:
+        """The Arrow type of each input of `tf`, or `None` for one that is not known, such as a request parameter."""
+        types = {}
+        for feature in tf.hopsworks_udf.transformation_features:
+            producer = map_output_to_tfs.get(feature)
+            # A function that overwrites its own input reads the raw feature, as in the dependencies above.
+            if producer is not None and producer is not tf:
+                udf = producer.hopsworks_udf
+                # Not strict: a one-hot encoder knows its number of outputs only with its statistics.
+                offline_type = dict(
+                    zip(udf.output_column_names, udf.return_types, strict=False)
+                ).get(feature)
+            else:
+                offline_type = (feature_types or {}).get(feature)
+            types[feature] = arrow_udf._arrow_type(offline_type)
+        return types
+
+    def _input_types(
+        self, tf: transformation_function.TransformationFunction
+    ) -> dict[str, pa.DataType | None] | None:
+        """Arrow types of the inputs of `tf` by feature name, or `None` when it is not an Arrow UDF."""
+        return self._arrow_input_types.get(id(tf))
 
     @property
     def nodes(self) -> list[transformation_function.TransformationFunction]:
