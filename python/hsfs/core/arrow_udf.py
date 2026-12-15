@@ -23,8 +23,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+import pandas as pd
 from hopsworks_common.client.exceptions import TransformationFunctionException
-from hopsworks_common.core.constants import HAS_PYARROW
+from hopsworks_common.core.constants import HAS_POLARS, HAS_PYARROW
 from hopsworks_common.core.type_systems import _convert_offline_type_to_pyarrow_type
 from hopsworks_common.decorators import _uses_pyarrow
 
@@ -33,11 +34,11 @@ if HAS_PYARROW:
     import pyarrow as pa
     import pyarrow.compute as pc
 
-if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
-
-    import pandas as pd
+if HAS_POLARS:
     import polars as pl
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable, Sequence
 
 
 def _error(function_name: str, message: str) -> TransformationFunctionException:
@@ -83,11 +84,6 @@ def _from_pandas(series: pd.Series, function_name: str) -> pa.Array:
             function_name,
             f"cannot read feature '{series.name}' as an Arrow array: {e}",
         ) from e
-
-
-@_uses_pyarrow
-def _from_polars(series: pl.Series) -> pa.Array:
-    return _plain(series.to_arrow())
 
 
 @_uses_pyarrow
@@ -214,8 +210,6 @@ def _clean_outputs(
 
 @_uses_pyarrow
 def _to_pandas(array: pa.Array) -> pd.Series:
-    import pandas as pd
-
     # Without a nullable dtype, a missing integer turns the column into float64, which loses integers above 2**53.
     nullable = {pa.int64(): pd.Int64Dtype(), pa.bool_(): pd.BooleanDtype()}
     return array.to_pandas(
@@ -231,3 +225,54 @@ def _to_values(array: pa.Array) -> list[Any]:
     if array.null_count and pa.types.is_floating(array.type):
         return [float("nan") if value is None else value for value in values]
     return values
+
+
+@_uses_pyarrow
+def _call_like_inputs(
+    function: Callable,
+    args: Sequence[Any],
+    names: Sequence[str],
+    function_name: str,
+) -> Any:
+    """Call an Arrow UDF with pandas or polars Series, or with the values of one row, and return what it was given.
+
+    Parameters:
+        function: The wrapper of the UDF, called with arrays.
+        args: Series of one kind, or values.
+        names: The output column names.
+        function_name: Named in the errors.
+
+    Returns:
+        A Series, or a dataframe for several outputs, of the kind of `args`.
+        For values a value, or a tuple for several outputs.
+    """
+    if isinstance(args[0], pd.Series):
+        arrays = [_from_pandas(series, function_name) for series in args]
+    elif HAS_POLARS and isinstance(args[0], pl.Series):
+        arrays = [_plain(series.to_arrow()) for series in args]
+    else:
+        arrays = [
+            _from_values([value], None, str(position), function_name)
+            for position, value in enumerate(args)
+        ]
+    outputs = function(*arrays)
+    several = isinstance(outputs, dict)
+    if not several:
+        outputs = {names[0]: outputs}
+
+    if isinstance(args[0], pd.Series):
+        frame = pd.DataFrame(
+            {
+                name: _to_pandas(array).set_axis(args[0].index)
+                for name, array in outputs.items()
+            },
+            index=args[0].index,
+        )
+        return frame if several else frame[names[0]]
+    if HAS_POLARS and isinstance(args[0], pl.Series):
+        frame = pl.DataFrame(
+            {name: pl.from_arrow(array) for name, array in outputs.items()}
+        )
+        return frame if several else frame[names[0]]
+    values = tuple(_to_values(array)[0] for array in outputs.values())
+    return values if several else values[0]

@@ -957,6 +957,7 @@ def renaming_wrapper(*args):
 
         The wrapper returns an array for one output.
         For several outputs it returns a struct array in Spark and a dictionary of arrays by output column name elsewhere.
+        Outside Spark it also takes pandas or polars Series, or the values of one row, and then returns the same kind.
 
         Parameters:
             online: The inputs already have their missing values as null, and NaN stays in the outputs.
@@ -967,6 +968,12 @@ def renaming_wrapper(*args):
             to inject new runtime values (statistics, context, output_col_names).
         """
         clean_inputs = "" if online else "    args = _clean_inputs(args)\n"
+        if not spark:
+            clean_inputs = (
+                "    if not isinstance(args[0], pa.Array):\n"
+                "        return _call_like_inputs(arrow_wrapper, args, _output_col_names, _function_name)\n"
+                + clean_inputs
+            )
         if len(self.return_types) == 1:
             return_outputs = "    return outputs[0]"
         elif spark:
@@ -992,6 +999,7 @@ def arrow_wrapper(*args):
         scope = self._prepare_transformation_function_scope(
             _clean_inputs=arrow_udf._clean_inputs,
             _clean_outputs=arrow_udf._clean_outputs,
+            _call_like_inputs=arrow_udf._call_like_inputs,
             _return_types=list(self.return_types),
             _function_name=self.function_name,
         )
@@ -1322,10 +1330,14 @@ def arrow_wrapper(*args):
             def add_one(value):
                 return pc.add(value, 1.0)
 
-            # The function is called the same way for batch and online processing
+            # The function receives arrays in batch and in online processing
             executor = add_one.executor()
             result = executor.execute(pa.array([1.0, 2.0, None]))
             assert result.to_pylist() == [2.0, 3.0, None]
+
+            # A pandas or polars Series, or a value, is converted to an array and the result back
+            assert executor.execute(pd.Series([1.0, 2.0])).tolist() == [2.0, 3.0]
+            assert executor.execute(1.0) == 2.0
             ```
 
         !!! example "Testing UDF with default execution mode"
@@ -1471,11 +1483,12 @@ def arrow_wrapper(*args):
         Parameters:
             *args:
                 Input arguments matching the UDF's parameter signature.
-                For batch processing, pass pandas Series or DataFrames, or `pyarrow.Array`s for a UDF in `"arrow"` mode.
+                For batch processing, pass pandas Series or DataFrames.
+                A UDF in `"arrow"` mode takes `pyarrow.Array`s, pandas or polars Series, or the values of one row.
 
         Returns:
             The transformed values.
-            A UDF in `"arrow"` mode gives an array, or for several outputs a dictionary of arrays by output column name.
+            A UDF in `"arrow"` mode returns the kind of data it was given, and for several outputs from arrays a dictionary of arrays by output column name.
         """
         return self.executor().execute(*args)
 

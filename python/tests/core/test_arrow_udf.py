@@ -253,6 +253,39 @@ class TestResult:
         assert "'broken'" in str(e.value)
         assert e.value.transformation_function_name == "broken"
 
+    def test_result_is_of_the_kind_of_the_inputs(self):
+        many = many_pa("amount", "balance").alias("a", "b", "c")
+        index = [4, 2]
+
+        series = ratio_pa.executor().execute(
+            pd.Series([10.0, None], index=index), pd.Series([1.0, 2.0], index=index)
+        )
+        frame = many.executor().execute(
+            pd.Series([10.0, 200.0], index=index), pd.Series([1.0, 1.0], index=index)
+        )
+
+        assert series.index.tolist() == frame.index.tolist() == index
+        assert series[4] == 5.0
+        assert pd.isna(series[2])
+        assert frame.to_dict("list") == {
+            "a": [5.0, 100.0],
+            "b": ["low", "high"],
+            "c": [2, 2],
+        }
+        assert ratio_pa.executor(online=True).execute(10.0, 1.0) == 5.0
+        assert math.isnan(ratio_pa.executor(online=True).execute(None, 1.0))
+        assert many.executor(online=True).execute(10.0, 1.0) == (5.0, "low", 2)
+
+    @needs_polars
+    def test_polars_series(self):
+        many = many_pa("amount", "balance").alias("a", "b", "c")
+        amount, balance = pl.Series([10.0]), pl.Series([1.0])
+
+        assert ratio_pa.executor().execute(amount, balance).to_list() == [5.0]
+        assert many.executor().execute(amount, balance).to_dicts() == [
+            {"a": 5.0, "b": "low", "c": 2}
+        ]
+
     def test_time_is_rejected(self):
         with pytest.raises(FeatureStoreException, match="datetime.time"):
 

@@ -74,7 +74,6 @@ from hsfs import storage_connector as sc
 from hsfs.constructor import query
 from hsfs.constructor.fs_query import FsQuery
 from hsfs.core import (
-    arrow_udf,
     dataset_api,
     delta_engine,
     feature_group_api,
@@ -2190,28 +2189,11 @@ class Engine:
         Raises:
             hopsworks.client.exceptions.TransformationFunctionException: If a feature has no Arrow type, or the result is not what the UDF declares.
         """
-        is_polars = HAS_POLARS and isinstance(dataframe, pl.DataFrame)
-        arrays = [
-            arrow_udf._from_polars(dataframe[feature])
-            if is_polars
-            else arrow_udf._from_pandas(dataframe[feature], hopsworks_udf.function_name)
-            for feature in hopsworks_udf.transformation_features
-        ]
         # Never the online wrapper: it leaves NaN in place, and a dataframe column has to hold one kind of missing value.
-        outputs = hopsworks_udf._get_udf(online=False, engine_type=engine_type)(*arrays)
-        if not isinstance(outputs, dict):
-            outputs = {hopsworks_udf.output_column_names[0]: outputs}
-        if is_polars:
-            return pl.DataFrame(
-                {name: pl.from_arrow(array) for name, array in outputs.items()}
-            )
-        return pd.DataFrame(
-            {
-                name: arrow_udf._to_pandas(array).set_axis(dataframe.index)
-                for name, array in outputs.items()
-            },
-            index=dataframe.index,
+        result = hopsworks_udf._get_udf(online=False, engine_type=engine_type)(
+            *(dataframe[feature] for feature in hopsworks_udf.transformation_features)
         )
+        return result.to_frame() if len(hopsworks_udf.return_types) == 1 else result
 
     def _apply_python_udf(
         self,
