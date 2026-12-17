@@ -365,7 +365,7 @@ The repository commits the built web UI, so the install needs no Node.
    job = api.create_job(f"{SLUG}-app-commit", config)
    execution = job.run(await_termination=True)
    out, _ = execution.download_logs()
-   print(open(out).read().strip().splitlines()[-1])    # {"version": "1.3.0", "commit": "<40 hex>", "ref": "main", "agent": true, "relate": "1.5.0"}
+   print(open(out).read().strip().splitlines()[-1])    # {"version": "1.3.0", "commit": "<40 hex>", "ref": "main", "agent": true, "relate": "1.7.0"}
    job.delete()
    ```
 
@@ -819,7 +819,8 @@ sed "s|<SYSTEM_DIR>|$SYSTEM_DIR|" $REF/agent.py > agent.py
 
 1. **Deploy the chat agent.**
    The chat is an agent deployment of the Hopsworks agent SDK: it holds each member's conversations, traces every turn and records the thumbs a member gives a reply on its trace.
-   It runs no model: it asks the app, which reads the ontology, for whoever is chatting, so it is small and makes no LLM call of its own.
+   It works on a question with the system's `llm`, read from `ontology.yaml`, and asks the app, which reads the ontology, for whoever is chatting; while that model cannot be reached, the app's chat answers alone.
+   Its shell runs in its pod as you, the member who deploys it.
    It is started here and not waited for, since the app's start below takes longer.
    Its name is the one `system.yaml` records for it, and a system that records none yet gets the name `agent_name` in [agent_deployment.py](agent_deployment.py) gives its slug: `<slug>agent` for a slug without dashes, else the slug without them, `agent` and the positions of its dashes joined by `x` (`sales-ontology` gives `salesontologyagent5`), so no two slugs share a name.
    A name longer than 46 characters, the most the deployment's Kubernetes objects take, gives way to the slug's first 29 letters and digits, `agent` and 12 hex digits of the slug's sha256: two long slugs share such a name only when those digits agree.
@@ -850,13 +851,13 @@ sed "s|<SYSTEM_DIR>|$SYSTEM_DIR|" $REF/agent.py > agent.py
        name=AGENT,
        environment=ENV,                        # the app's: it ships the agent's code and the agent SDK
        description=description(SLUG),
-       framework="custom",                     # its steps are its own spans
+       framework="langgraph",                  # it runs a deepagents agent
        chat_config="hopsworks",                # it speaks the Hopsworks agent protocol
        tracing={"enabled": True},              # the thumbs are recorded on a turn's trace
-       # The conversations only: the app plans a question with the turns it kept itself,
-       # so nothing is folded or searched here, and the agent needs no model.
+       # The conversations only: the agent is given each turn's history as it was written.
        memory=DeploymentMemoryConfig(long_term=False, search=False),
-       resources=PredictorResources(limits=Resources(cores=None, memory=1024, gpus=None)),
+       # The commands its shell runs share this limit.
+       resources=PredictorResources(limits=Resources(cores=None, memory=2048, gpus=None)),
    )
    try:
        agent.restart(await_running=5) if agent.is_running() else agent.start(await_running=5)
@@ -1295,7 +1296,7 @@ time hops ontology ask $SLUG "What does <one of those terms> mean?" --json
 The answer's `semantic_query.kind` is `document`, or a query's kind with `with_documents` true, and its `passages` hold at least one with a `number`, which its text cites as `[<number>]`, the `name` of one of the system's documents and the `quote`; `hops ontology documents list $SLUG` lists the documents.
 An answer without such a passage sets `verify` `unmet` with the question and the answer's kind.
 With `proxy_tokens: disabled` in the `app` block, `hops ontology ask` is refused: ask each of these questions through the chat agent instead, with the block below, one conversation a question.
-The reply's `metadata["ontology"]` then holds what the record needs, the `kind`, the `metrics`, the `sql` and the `rows` of its semantic query, and a drafted metric's name as `draft` with `state` `pending_confirmation`; the answer is `reply.text` up to its last line, the link to the kept answer; and the documents' question passes when `reply.citations` holds a passage, whose `title` is one of the system's documents.
+The reply's `metadata["ontology"]` then holds what the record needs, the `kind`, the `metrics`, the `sql` and the `rows` of its semantic query, and a drafted metric's name as `draft` with `state` `pending_confirmation`; the answer is `reply.text`, which ends with lines on where it came from and the link to the kept answer; and the documents' question passes when `reply.citations` holds a passage, whose `title` is one of the system's documents.
 Take the term to ask about from what the documents run reported, since `hops ontology documents items` is refused too.
 
 Then ask again through the chat agent, as the app's **Chat** page does, the first of these questions whose answer ran a query (its kind is `metric_query` or `listing`), and a follow-up in the same conversation.
@@ -1325,8 +1326,9 @@ again = agent.chat("Show that as a table", conversation_id=first.conversation_id
 print(again.text)
 ```
 
-The first reply is the answer `hops ontology ask` gave, ending with a link to the kept answer in the app, and the second says it shows the first one's result again with no query run: the agent reaches the app, and the conversation carries from one question to the next.
-A reply that says the app is not answering, or that names no member, sets `verify` `unmet` with that reply.
+The first reply states the figures `hops ontology ask` gave and ends with `From your data` and a link to the kept answer in the app, and the second shows the first one's result as a table, `metadata["ontology"]["kind"]` `redraw`, or `metric_query` when the agent asked the app for it again in full: the agent reaches the app, and the conversation carries from one question to the next.
+A reply that says the app is not answering, that the system's model did not answer, or that names no member, sets `verify` `unmet` with that reply.
+A first reply without the line on where it came from was the app's chat alone: the agent could not reach the system's model, and `hops deployment logs <agent>` says why.
 
 Then run `hops ontology status <slug>` (exits 0 when ready; left out with `proxy_tokens: disabled`) and `hops factory system status <slug>`, fix what fails, and run them again.
 
