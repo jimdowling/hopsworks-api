@@ -66,7 +66,7 @@ _DRAFT_PATH = "api/metric-drafts/{}"
 _DOCUMENTS_PATH = "api/documents"
 _ITEMS_PATH = "api/documents/items"
 # What a document is read as, the app's DOCUMENT_KINDS; other stands alone: such a document is only indexed for search.
-DOCUMENT_KINDS = ("glossary", "guide", "other")
+DOCUMENT_KINDS = ("glossary", "guide", "policy", "other")
 # What was extracted from a document, which a deletion of its file takes or leaves.
 DOCUMENT_EXTRACTED = ("passages", "statements")
 # The app's MAX_REMOVE: the documents one deletion names at most.
