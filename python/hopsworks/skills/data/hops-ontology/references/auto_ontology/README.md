@@ -1296,7 +1296,7 @@ time hops ontology ask $SLUG "What does <one of those terms> mean?" --json
 The answer's `semantic_query.kind` is `document`, or a query's kind with `with_documents` true, and its `passages` hold at least one with a `number`, which its text cites as `[<number>]`, the `name` of one of the system's documents and the `quote`; `hops ontology documents list $SLUG` lists the documents.
 An answer without such a passage sets `verify` `unmet` with the question and the answer's kind.
 With `proxy_tokens: disabled` in the `app` block, `hops ontology ask` is refused: ask each of these questions through the chat agent instead, with the block below, one conversation a question.
-The reply's `metadata["ontology"]` then holds what the record needs, the `kind`, the `metrics`, the `sql` and the `rows` of its semantic query, and a drafted metric's name as `draft` with `state` `pending_confirmation`; the answer is `reply.text`, which ends with lines on where it came from and the link to the kept answer; and the documents' question passes when `reply.citations` holds a passage, whose `title` is one of the system's documents.
+The reply's `metadata["ontology"]` then holds what the record needs when the agent asked the app's chat, as it does for a question about the data: the `kind`, the `metrics`, the `sql` and the `rows` of its semantic query, and a drafted metric's name as `draft` with `state` `pending_confirmation`; a reply without `kind` was answered from the agent's other tools, and its record holds the answer alone. The answer is `reply.text`, which ends with lines on where it came from and the link to the kept answer, and the documents' question passes when `reply.citations` holds a passage, whose `title` is one of the system's documents.
 Take the term to ask about from what the documents run reported, since `hops ontology documents items` is refused too.
 
 Then ask again through the chat agent, as the app's **Chat** page does, the first of these questions whose answer ran a query (its kind is `metric_query` or `listing`), and a follow-up in the same conversation.
@@ -1328,7 +1328,7 @@ print(again.text)
 
 The first reply states the figures `hops ontology ask` gave and ends with `From your data` and a link to the kept answer in the app, and the second shows the first one's result as a table, `metadata["ontology"]["kind"]` `redraw`, or `metric_query` when the agent asked the app for it again in full: the agent reaches the app, and the conversation carries from one question to the next.
 A reply that says the app is not answering, that the system's model did not answer, or that names no member, sets `verify` `unmet` with that reply.
-A first reply without the line on where it came from was the app's chat alone: the agent could not reach the system's model, and `hops deployment logs <agent>` says why.
+A first reply without the line on where it came from was the app's chat alone, since the agent could not reach the system's model: set `verify` `unmet` with that, and `hops deployment logs <agent>` says why.
 
 Then run `hops ontology status <slug>` (exits 0 when ready; left out with `proxy_tokens: disabled`) and `hops factory system status <slug>`, fix what fails, and run them again.
 
